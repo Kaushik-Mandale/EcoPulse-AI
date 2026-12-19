@@ -1,6 +1,6 @@
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 import pytest
 from server.database.db import SessionLocal
@@ -18,6 +18,11 @@ def db():
         yield session
     finally:
         session.close()
+
+
+@pytest.fixture
+def future_event_date():
+    return (datetime.now(timezone.utc).date() + timedelta(days=30)).strftime("%d/%m/%Y")
 
 
 @pytest.fixture
@@ -588,7 +593,7 @@ def test_manual_address_fallback_for_waste_complaint(db, auth_citizen):
     assert c2.longitude is None
 
 
-def test_event_reporting_full_flow_success(db, auth_citizen, sent_messages):
+def test_event_reporting_full_flow_success(db, auth_citizen, sent_messages, future_event_date):
     """Complete 5-step public event reporting workflow through confirmation and persistence."""
     from server.models.event_report import EventReport
 
@@ -610,7 +615,7 @@ def test_event_reporting_full_flow_success(db, auth_citizen, sent_messages):
 
     # Step 3: Provide event date
     date_res = WhatsAppService.handle_incoming_message(
-        db, auth_citizen.phone_number, "text", text_body="28/11/2026"
+        db, auth_citizen.phone_number, "text", text_body=future_event_date
     )
     assert date_res["status"] == "awaiting_event_time"
     db.refresh(auth_citizen)
@@ -635,7 +640,7 @@ def test_event_reporting_full_flow_success(db, auth_citizen, sent_messages):
     assert loc_res["status"] == "awaiting_event_confirmation"
     db.refresh(auth_citizen)
     assert auth_citizen.conversation_state == "AWAITING_EVENT_CONFIRMATION"
-    assert "28/11/2026" in loc_res["reply"]
+    assert future_event_date in loc_res["reply"]
     assert "06:30 PM" in loc_res["reply"]
 
     # Step 6: Confirm event submission
@@ -649,20 +654,19 @@ def test_event_reporting_full_flow_success(db, auth_citizen, sent_messages):
     assert auth_citizen.pending_complaint_data is None
 
     # Verify event report persistence in database with genuine location pin coordinates
-    from datetime import date
     saved_event = db.query(EventReport).filter(
         EventReport.reference_id == confirm_res["reference_id"]
     ).first()
     assert saved_event is not None
     assert "Religious" in saved_event.category or "धार्मिक" in saved_event.category
-    assert saved_event.event_date == date(2026, 11, 28)
+    assert saved_event.event_date == datetime.strptime(future_event_date, "%d/%m/%Y").date()
     assert saved_event.event_time == "06:30 PM"
     assert abs(saved_event.latitude - 20.9042) < 0.001
     assert abs(saved_event.longitude - 74.7749) < 0.001
     assert saved_event.whatsapp_citizen_id == auth_citizen.id
 
 
-def test_event_reporting_manual_address_fallback(db, auth_citizen):
+def test_event_reporting_manual_address_fallback(db, auth_citizen, future_event_date):
     """Event reporting supports manual address input as fallback with NULL coordinates."""
     from server.models.event_report import EventReport
 
@@ -670,7 +674,7 @@ def test_event_reporting_manual_address_fallback(db, auth_citizen):
     auth_citizen.conversation_state = "AWAITING_EVENT_LOCATION"
     auth_citizen.pending_complaint_data = json.dumps({
         "event_category": "PUBLIC",
-        "event_date": "20/12/2026",
+        "event_date": future_event_date,
         "event_time": "10:00 AM"
     })
     db.commit()
@@ -699,7 +703,7 @@ def test_event_reporting_manual_address_fallback(db, auth_citizen):
     assert saved.longitude is None
 
 
-def test_event_reporting_date_validation(db, auth_citizen):
+def test_event_reporting_date_validation(db, auth_citizen, future_event_date):
     """Test date validation rejects past dates, invalid formats, and nonsensical dates."""
     auth_citizen.conversation_state = "AWAITING_EVENT_DATE"
     auth_citizen.pending_complaint_data = json.dumps({"event_category": "WEDDING"})
@@ -727,19 +731,19 @@ def test_event_reporting_date_validation(db, auth_citizen):
 
     # Valid future date transitions to next state
     res_ok = WhatsAppService.handle_incoming_message(
-        db, auth_citizen.phone_number, "text", text_body="15/12/2026"
+        db, auth_citizen.phone_number, "text", text_body=future_event_date
     )
     assert res_ok["status"] == "awaiting_event_time"
     db.refresh(auth_citizen)
     assert auth_citizen.conversation_state == "AWAITING_EVENT_TIME"
 
 
-def test_event_reporting_time_validation(db, auth_citizen):
+def test_event_reporting_time_validation(db, auth_citizen, future_event_date):
     """Test time validation supports both 12-hour (AM/PM) and 24-hour formats and formats canonically."""
     auth_citizen.conversation_state = "AWAITING_EVENT_TIME"
     auth_citizen.pending_complaint_data = json.dumps({
         "event_category": "CLEANUP",
-        "event_date": "10/12/2026"
+        "event_date": future_event_date
     })
     db.commit()
 
@@ -759,12 +763,12 @@ def test_event_reporting_time_validation(db, auth_citizen):
     assert data["event_time"] == "06:30 PM"
 
 
-def test_event_reporting_cancellation(db, auth_citizen):
+def test_event_reporting_cancellation(db, auth_citizen, future_event_date):
     """Citizens can cancel event reporting at any point and return to clean IDLE state."""
     auth_citizen.conversation_state = "AWAITING_EVENT_TIME"
     auth_citizen.pending_complaint_data = json.dumps({
         "event_category": "FESTIVAL",
-        "event_date": "15/12/2026"
+        "event_date": future_event_date
     })
     db.commit()
 
@@ -814,12 +818,12 @@ def test_cross_state_isolation_event_vs_waste(db, auth_citizen):
     assert auth_citizen.conversation_state == "AWAITING_PHOTO"
 
 
-def test_conversation_recovery_after_restart(db, auth_citizen):
+def test_conversation_recovery_after_restart(db, auth_citizen, future_event_date):
     """Conversation state and pending data survive application restarts and multi-turn persistence."""
     auth_citizen.conversation_state = "AWAITING_EVENT_TIME"
     auth_citizen.pending_complaint_data = json.dumps({
         "event_category": "SCHOOL",
-        "event_date": "20/12/2026"
+        "event_date": future_event_date
     })
     db.commit()
 
@@ -837,7 +841,7 @@ def test_conversation_recovery_after_restart(db, auth_citizen):
     assert auth_citizen.conversation_state == "AWAITING_EVENT_LOCATION"
     data = json.loads(auth_citizen.pending_complaint_data)
     assert data["event_category"] == "SCHOOL"
-    assert data["event_date"] == "20/12/2026"
+    assert data["event_date"] == future_event_date
     assert data["event_time"] == "11:00 AM"
 
 
@@ -873,7 +877,7 @@ def test_dynamic_utc_year_generation_mocked():
             assert len(track_id) <= 30
 
 
-def test_manual_waste_and_event_address_sets_null_coordinates(db, auth_citizen):
+def test_manual_waste_and_event_address_sets_null_coordinates(db, auth_citizen, future_event_date):
     """Confirm manual text address submissions never receive synthetic GPS coordinates."""
     from server.models.complaint import Complaint
     from server.models.event_report import EventReport
@@ -903,7 +907,7 @@ def test_manual_waste_and_event_address_sets_null_coordinates(db, auth_citizen):
     auth_citizen.conversation_state = "AWAITING_EVENT_LOCATION"
     auth_citizen.pending_complaint_data = json.dumps({
         "event_category": "FESTIVAL",
-        "event_date": "15/12/2026",
+        "event_date": future_event_date,
         "event_time": "05:00 PM"
     })
     db.commit()
@@ -929,7 +933,7 @@ def test_manual_waste_and_event_address_sets_null_coordinates(db, auth_citizen):
     assert evt.longitude is None
 
 
-def test_genuine_location_pin_preserves_actual_coordinates(db, auth_citizen):
+def test_genuine_location_pin_preserves_actual_coordinates(db, auth_citizen, future_event_date):
     """Confirm genuine WhatsApp location pins preserve exact submitted coordinates."""
     from server.models.complaint import Complaint
     from server.models.event_report import EventReport
@@ -962,7 +966,7 @@ def test_genuine_location_pin_preserves_actual_coordinates(db, auth_citizen):
     auth_citizen.conversation_state = "AWAITING_EVENT_LOCATION"
     auth_citizen.pending_complaint_data = json.dumps({
         "event_category": "CLEANUP",
-        "event_date": "22/12/2026",
+        "event_date": future_event_date,
         "event_time": "07:00 AM"
     })
     db.commit()
