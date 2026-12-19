@@ -12,7 +12,7 @@ _TEST_DB_PATH = Path(tempfile.gettempdir()) / f"ecopulse-test-{os.getpid()}.db"
 _TEST_DB_URL = f"sqlite:///{_TEST_DB_PATH.as_posix()}"
 os.environ["DATABASE_URL"] = _TEST_DB_URL
 os.environ["ENV"] = "test"
-os.environ["MEDIA_STORAGE_BACKEND"] = "local"
+os.environ["MEDIA_STORAGE_BACKEND"] = "r2"
 
 
 def pytest_unconfigure(config):

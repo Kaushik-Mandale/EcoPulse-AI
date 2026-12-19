@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { fetchMyComplaints, resolveComplaintImage } from '../services/complaintService';
 import { getCurrentUser, logoutUser, updateUserProfile } from '../services/authService';
+import ComplaintImage from '../components/ComplaintImage';
 import ProfileModal from '../components/ProfileModal';
 import ReportWasteModal from '../components/ReportWasteModal';
 import WhatsAppLinkCard from '../components/WhatsAppLinkCard';
@@ -40,7 +41,7 @@ const DashboardPage = ({ initialTab = 'Dashboard' }) => {
   const [complaintsError, setComplaintsError] = useState(null);
   const [complaintsLoading, setComplaintsLoading] = useState(true);
   const [selectedComplaint, setSelectedComplaint] = useState(null);
-  const [selectedComplaintImageUrl, setSelectedComplaintImageUrl] = useState(null);
+  const [complaintImageUrls, setComplaintImageUrls] = useState({});
   const [complaintFilter, setComplaintFilter] = useState('All');
 
   useEffect(() => {
@@ -79,15 +80,21 @@ const DashboardPage = ({ initialTab = 'Dashboard' }) => {
 
   useEffect(() => {
     let cancelled = false;
-    setSelectedComplaintImageUrl(null);
-    if (!selectedComplaint?.has_image) return () => { cancelled = true; };
+    const complaintsWithImages = recentComplaints.filter((complaint) => complaint.has_image);
+    setComplaintImageUrls({});
 
-    resolveComplaintImage(selectedComplaint.id)
-      .then((url) => { if (!cancelled) setSelectedComplaintImageUrl(url); })
-      .catch(() => { if (!cancelled) setSelectedComplaintImageUrl(''); });
+    Promise.all(complaintsWithImages.map(async (complaint) => {
+      try {
+        return [complaint.id, await resolveComplaintImage(complaint.id)];
+      } catch {
+        return [complaint.id, ''];
+      }
+    })).then((resolvedImages) => {
+      if (!cancelled) setComplaintImageUrls(Object.fromEntries(resolvedImages));
+    });
 
     return () => { cancelled = true; };
-  }, [selectedComplaint]);
+  }, [recentComplaints]);
 
   const handleLogout = async () => {
     await logoutUser();
@@ -487,9 +494,19 @@ const DashboardPage = ({ initialTab = 'Dashboard' }) => {
                             </div>
                           </div>
 
-                          <div className="h-32 w-full rounded-lg overflow-hidden border border-slate-100 relative z-10 mb-4 bg-slate-50 flex items-center justify-center">
-                            <span className="text-xs text-slate-400 font-bold select-none">🗺️ Live Interactive Map Snippet</span>
-                          </div>
+                          {mainComplaint.has_image ? (
+                            <ComplaintImage
+                              src={complaintImageUrls[mainComplaint.id]}
+                              hasImage
+                              loading={!Object.prototype.hasOwnProperty.call(complaintImageUrls, mainComplaint.id)}
+                              alt="Complaint evidence"
+                              containerClassName="relative z-10 mb-4 h-32 w-full border border-slate-100"
+                            />
+                          ) : (
+                            <div className="h-32 w-full rounded-lg overflow-hidden border border-slate-100 relative z-10 mb-4 bg-slate-50 flex items-center justify-center">
+                              <span className="text-xs text-slate-400 font-bold select-none">🗺️ Live Interactive Map Snippet</span>
+                            </div>
+                          )}
 
                           <div className="border-t border-slate-100 pt-4 flex justify-between items-center text-xs font-bold text-slate-500">
                             <span>Reported recently</span>
@@ -514,6 +531,15 @@ const DashboardPage = ({ initialTab = 'Dashboard' }) => {
                                 </div>
                                 <span className={getStatusBadgeClass(item.status)}>{item.status}</span>
                               </div>
+                              {item.has_image && (
+                                <ComplaintImage
+                                  src={complaintImageUrls[item.id]}
+                                  hasImage
+                                  loading={!Object.prototype.hasOwnProperty.call(complaintImageUrls, item.id)}
+                                  alt="Complaint evidence"
+                                  containerClassName="mb-3 h-28 w-full border border-slate-100"
+                                />
+                              )}
                               <div className="space-y-1 text-xs font-semibold text-slate-600 mb-3">
                                 <div className="flex items-center gap-1.5">
                                   <span>📍</span>
@@ -943,19 +969,13 @@ const DashboardPage = ({ initialTab = 'Dashboard' }) => {
                 <p className="text-xs text-slate-600 font-semibold leading-relaxed mb-4">
                   {selectedComplaint.description || 'No additional details provided. Waste has been reported at the location specified.'}
                 </p>
-                {selectedComplaint.has_image && (
-                  <div className="flex gap-2">
-                    {selectedComplaintImageUrl ? (
-                      <img
-                        alt="Complaint evidence"
-                        className="w-24 h-24 object-cover rounded-xl border border-slate-200"
-                        src={selectedComplaintImageUrl}
-                      />
-                    ) : (
-                      <p className="text-xs text-slate-500">{selectedComplaintImageUrl === '' ? 'Evidence is unavailable.' : 'Loading authorized evidence…'}</p>
-                    )}
-                  </div>
-                )}
+                <ComplaintImage
+                  src={complaintImageUrls[selectedComplaint.id]}
+                  hasImage={selectedComplaint.has_image}
+                  loading={selectedComplaint.has_image && !Object.prototype.hasOwnProperty.call(complaintImageUrls, selectedComplaint.id)}
+                  alt="Complaint evidence"
+                  containerClassName="min-h-36 max-h-80 w-full border border-slate-200"
+                />
               </div>
 
               {/* Timeline */}

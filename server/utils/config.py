@@ -140,20 +140,13 @@ class Config:
         self.WHATSAPP_BUSINESS_PHONE: str = os.getenv("WHATSAPP_BUSINESS_PHONE", "")
         self.WHATSAPP_GRAPH_API_VERSION: str = os.getenv("WHATSAPP_GRAPH_API_VERSION", "v20.0")
         self.META_APP_SECRET: str = (os.getenv("META_APP_SECRET", "") or "").strip()
-        self.UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", "uploads")
         self.MAX_UPLOAD_SIZE: int = int(os.getenv("MAX_UPLOAD_SIZE", 10 * 1024 * 1024))
-        self.MEDIA_STORAGE_BACKEND: str = os.getenv("MEDIA_STORAGE_BACKEND", "local").strip().lower()
+        self.MEDIA_STORAGE_BACKEND: str = os.getenv("MEDIA_STORAGE_BACKEND", "").strip().lower()
         self.R2_ACCOUNT_ID: str = (os.getenv("R2_ACCOUNT_ID", "") or "").strip()
         self.R2_ENDPOINT_URL: str = (os.getenv("R2_ENDPOINT_URL", "") or "").strip()
-        self.R2_BUCKET_NAME: str = (os.getenv("R2_BUCKET_NAME", os.getenv("R2_BUCKET", "")) or "").strip()
+        self.R2_BUCKET_NAME: str = (os.getenv("R2_BUCKET_NAME", "") or "").strip()
         self.R2_ACCESS_KEY_ID: str = (os.getenv("R2_ACCESS_KEY_ID", "") or "").strip()
         self.R2_SECRET_ACCESS_KEY: str = (os.getenv("R2_SECRET_ACCESS_KEY", "") or "").strip()
-        self.R2_PUBLIC_URL: str = (os.getenv("R2_PUBLIC_URL", os.getenv("R2_CUSTOM_DOMAIN", "")) or "").strip()
-        # Supabase Storage settings
-        self.SUPABASE_URL: str = (os.getenv("SUPABASE_URL", "") or "").strip()
-        self.SUPABASE_SERVICE_ROLE_KEY: str = (os.getenv("SUPABASE_SERVICE_ROLE_KEY", "") or "").strip()
-        self.SUPABASE_STORAGE_BUCKET: str = (os.getenv("SUPABASE_STORAGE_BUCKET", "complaint-images") or "").strip()
-        self.SUPABASE_SIGNED_URL_TTL_SECONDS: int = int(os.getenv("SUPABASE_SIGNED_URL_TTL_SECONDS", "900"))
         # Twilio credentials kept for existing WhatsApp bot (whatsapp_service.py)
         self.TWILIO_ACCOUNT_SID: str = (os.getenv("TWILIO_ACCOUNT_SID", "") or "").strip()
         self.TWILIO_AUTH_TOKEN: str = (os.getenv("TWILIO_AUTH_TOKEN", "") or "").strip()
@@ -260,36 +253,30 @@ class Config:
         if any("localhost" in origin.lower() or "127.0.0.1" in origin.lower() for origin in cors_origins):
             raise RuntimeError("CRITICAL CONFIGURATION ERROR: localhost development origins are not permitted in production CORS configuration.")
 
-        storage_backend = (os.getenv("MEDIA_STORAGE_BACKEND") or self.MEDIA_STORAGE_BACKEND or "local").strip().lower()
-        if storage_backend in ("r2", "s3", "cloudflare"):
-            missing_r2 = []
-            if not (os.getenv("R2_BUCKET_NAME") or os.getenv("R2_BUCKET") or self.R2_BUCKET_NAME):
-                missing_r2.append("R2_BUCKET_NAME")
-            if not (os.getenv("R2_ACCESS_KEY_ID") or self.R2_ACCESS_KEY_ID):
-                missing_r2.append("R2_ACCESS_KEY_ID")
-            if not (os.getenv("R2_SECRET_ACCESS_KEY") or self.R2_SECRET_ACCESS_KEY):
-                missing_r2.append("R2_SECRET_ACCESS_KEY")
-            if not (os.getenv("R2_ENDPOINT_URL") or self.R2_ENDPOINT_URL) and not (os.getenv("R2_ACCOUNT_ID") or self.R2_ACCOUNT_ID):
-                missing_r2.append("R2_ACCOUNT_ID (or R2_ENDPOINT_URL)")
-            if missing_r2:
-                raise RuntimeError(
-                    "CRITICAL CONFIGURATION ERROR: Cloudflare R2 storage settings are incomplete: "
-                    + ", ".join(missing_r2)
-                )
-
-        if storage_backend == "supabase":
-            missing_sb = []
-            if not (os.getenv("SUPABASE_URL") or self.SUPABASE_URL):
-                missing_sb.append("SUPABASE_URL")
-            if not (os.getenv("SUPABASE_SERVICE_ROLE_KEY") or self.SUPABASE_SERVICE_ROLE_KEY):
-                missing_sb.append("SUPABASE_SERVICE_ROLE_KEY")
-            if not (os.getenv("SUPABASE_STORAGE_BUCKET") or self.SUPABASE_STORAGE_BUCKET):
-                missing_sb.append("SUPABASE_STORAGE_BUCKET")
-            if missing_sb:
-                raise RuntimeError(
-                    "CRITICAL CONFIGURATION ERROR: Supabase storage settings are incomplete: "
-                    + ", ".join(missing_sb)
-                )
+        storage_backend = (
+            os.getenv("MEDIA_STORAGE_BACKEND") or self.MEDIA_STORAGE_BACKEND
+        ).strip().lower()
+        if storage_backend != "r2":
+            raise RuntimeError(
+                "CRITICAL CONFIGURATION ERROR: MEDIA_STORAGE_BACKEND must be 'r2'."
+            )
+        missing_r2 = [
+            name for name, value in {
+                "R2_ACCOUNT_ID": os.getenv("R2_ACCOUNT_ID") or self.R2_ACCOUNT_ID,
+                "R2_BUCKET_NAME": os.getenv("R2_BUCKET_NAME") or self.R2_BUCKET_NAME,
+                "R2_ACCESS_KEY_ID": os.getenv("R2_ACCESS_KEY_ID") or self.R2_ACCESS_KEY_ID,
+                "R2_SECRET_ACCESS_KEY": os.getenv("R2_SECRET_ACCESS_KEY") or self.R2_SECRET_ACCESS_KEY,
+            }.items() if not value
+        ]
+        if missing_r2:
+            raise RuntimeError(
+                "CRITICAL CONFIGURATION ERROR: Cloudflare R2 storage settings are incomplete: "
+                + ", ".join(missing_r2)
+            )
+        if (os.getenv("R2_PUBLIC_URL") or os.getenv("R2_CUSTOM_DOMAIN") or "").strip():
+            raise RuntimeError(
+                "CRITICAL CONFIGURATION ERROR: R2_PUBLIC_URL and R2_CUSTOM_DOMAIN must remain unset for private media."
+            )
 
         mfa_encryption_key = (os.getenv("MFA_ENCRYPTION_KEY") or "").strip()
         try:

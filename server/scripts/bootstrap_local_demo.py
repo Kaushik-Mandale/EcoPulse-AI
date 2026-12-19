@@ -119,13 +119,15 @@ def _disable_external_delivery() -> None:
     os.environ["OTP_DELIVERY_PROVIDER"] = "development"
     os.environ["SMS_PROVIDER"] = "mock"
     os.environ["WHATSAPP_PROVIDER"] = "meta"
-    os.environ["MEDIA_STORAGE_BACKEND"] = "local"
+    os.environ["MEDIA_STORAGE_BACKEND"] = "r2"
     for name in (
         "WHATSAPP_TOKEN", "WHATSAPP_PHONE_NUMBER_ID", "WHATSAPP_VERIFY_TOKEN",
         "WHATSAPP_BUSINESS_PHONE", "META_WHATSAPP_ACCESS_TOKEN",
         "META_WHATSAPP_PHONE_NUMBER_ID", "META_APP_SECRET", "TWILIO_ACCOUNT_SID",
         "TWILIO_AUTH_TOKEN", "TWILIO_WHATSAPP_NUMBER", "TWILIO_WEBHOOK_URL",
-        "SMS_API_KEY", "SMS_TEMPLATE_ID",
+        "SMS_API_KEY", "SMS_TEMPLATE_ID", "R2_ACCOUNT_ID", "R2_ENDPOINT_URL",
+        "R2_BUCKET_NAME", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY",
+        "R2_PUBLIC_URL", "R2_CUSTOM_DOMAIN",
     ):
         os.environ[name] = ""
 

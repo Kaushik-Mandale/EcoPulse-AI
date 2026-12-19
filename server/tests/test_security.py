@@ -1,5 +1,6 @@
 import os
 import pytest
+from unittest.mock import MagicMock
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
@@ -18,6 +19,7 @@ from server.utils.security import (
     get_jwt_secret,
     hash_password,
 )
+from server.services.media_storage import R2MediaStorage, set_media_storage
 
 client = TestClient(app)
 
@@ -36,6 +38,21 @@ def _seeded_token(email: str, role: str) -> str:
         return citizen_access_token(user)
     finally:
         db.close()
+
+
+@pytest.fixture
+def mocked_r2_storage():
+    mock_s3 = MagicMock()
+    storage = R2MediaStorage(
+        account_id="test-account",
+        bucket_name="test-bucket",
+        access_key_id="mock-key",
+        secret_access_key="mock-secret",
+        s3_client=mock_s3,
+    )
+    set_media_storage(storage)
+    yield storage, mock_s3
+    set_media_storage(None)
 
 
 # ============================================================================
@@ -444,18 +461,7 @@ SAMPLE_WEBP = (
 )
 
 
-def _cleanup_uploaded_file(response_data):
-    if isinstance(response_data, dict) and "filename" in response_data:
-        from server.routes.uploads import UPLOAD_DIR
-        path = os.path.join(UPLOAD_DIR, response_data["filename"])
-        if os.path.exists(path):
-            try:
-                os.remove(path)
-            except OSError:
-                pass
-
-
-def test_scope_ga_allowed_image_uploads():
+def test_scope_ga_allowed_image_uploads(mocked_r2_storage):
     """Valid JPEG, PNG, and WebP uploads succeed and return expected URL/filename."""
     # Test JPEG
     res_jpg = client.post(
@@ -465,9 +471,8 @@ def test_scope_ga_allowed_image_uploads():
     assert res_jpg.status_code == 200
     data_jpg = res_jpg.json()
     assert "url" in data_jpg
-    assert data_jpg["url"].startswith("/uploads/img_")
+    assert data_jpg["url"].startswith("r2:complaints/img_")
     assert data_jpg["url"].endswith(".jpg")
-    _cleanup_uploaded_file(data_jpg)
 
     # Test PNG
     res_png = client.post(
@@ -477,7 +482,6 @@ def test_scope_ga_allowed_image_uploads():
     assert res_png.status_code == 200
     data_png = res_png.json()
     assert data_png["url"].endswith(".png")
-    _cleanup_uploaded_file(data_png)
 
     # Test WebP
     res_webp = client.post(
@@ -487,7 +491,7 @@ def test_scope_ga_allowed_image_uploads():
     assert res_webp.status_code == 200
     data_webp = res_webp.json()
     assert data_webp["url"].endswith(".webp")
-    _cleanup_uploaded_file(data_webp)
+    assert mocked_r2_storage[1].put_object.call_count == 3
 
 
 def test_scope_ga_unsupported_extensions_rejected():
@@ -552,25 +556,20 @@ def test_scope_ga_oversized_upload_rejected(monkeypatch):
     assert "exceeds maximum" in res.json()["detail"].lower()
 
 
-def test_scope_ga_safe_filename_and_path_confinement():
-    """Filename is server-controlled and safely confined to UPLOAD_DIR."""
-    from server.routes.uploads import UPLOAD_DIR
-
+def test_scope_ga_safe_filename_is_server_controlled(mocked_r2_storage):
+    """Upload filename is server-controlled and contains no path components."""
     res = client.post(
         "/api/uploads",
         files={"file": ("../../../etc/passwd.jpg", SAMPLE_JPEG, "image/jpeg")}
     )
     assert res.status_code == 200
     data = res.json()
+    assert data["url"].startswith("r2:complaints/")
     assert ".." not in data["filename"]
     assert "/" not in data["filename"]
     assert "\\" not in data["filename"]
     assert data["filename"].startswith("img_")
-
-    target_path = os.path.join(UPLOAD_DIR, data["filename"])
-    assert os.path.exists(target_path)
-    assert os.path.commonpath([UPLOAD_DIR, target_path]) == UPLOAD_DIR
-    _cleanup_uploaded_file(data)
+    assert mocked_r2_storage[1].put_object.called
 
 
 def test_scope_ga_cors_preflight_allowed_origin():
@@ -600,7 +599,7 @@ def test_scope_ga_cors_unlisted_origin_blocked():
     assert "access-control-allow-origin" not in response.headers
 
 
-def test_scope_ga_anonymous_citizen_complaint_and_upload_flow():
+def test_scope_ga_anonymous_citizen_complaint_and_upload_flow(mocked_r2_storage):
     """Anonymous citizen can upload an image and submit a waste complaint."""
     # 1. Anonymous upload
     upload_res = client.post(
@@ -609,7 +608,6 @@ def test_scope_ga_anonymous_citizen_complaint_and_upload_flow():
     )
     assert upload_res.status_code == 200
     image_url = upload_res.json()["url"]
-    _cleanup_uploaded_file(upload_res.json())
 
     # 2. Anonymous complaint submission using the uploaded image URL
     complaint_res = client.post(
@@ -1259,7 +1257,11 @@ def test_scope_gc_production_cors_origins_missing_raises(monkeypatch):
     monkeypatch.setenv("MUNICIPAL_EMPLOYEE_ALLOWLIST", "TEST-EMPLOYEE-01")
     monkeypatch.setenv("WHATSAPP_PROVIDER", "mock")
     monkeypatch.setenv("OTP_DELIVERY_PROVIDER", "development")
-    monkeypatch.setenv("MEDIA_STORAGE_BACKEND", "local")
+    monkeypatch.setenv("MEDIA_STORAGE_BACKEND", "r2")
+    monkeypatch.setenv("R2_ACCOUNT_ID", "test-account")
+    monkeypatch.setenv("R2_BUCKET_NAME", "test-bucket")
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "test-access-key")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "test-secret-key")
     monkeypatch.setenv("CORS_ORIGINS", "")
     monkeypatch.setenv("BACKEND_CORS_ORIGINS", "")
 
@@ -1285,7 +1287,11 @@ def test_scope_gc_production_cors_origins_configured_succeeds(monkeypatch):
     monkeypatch.setenv("MUNICIPAL_EMPLOYEE_ALLOWLIST", "TEST-EMPLOYEE-01")
     monkeypatch.setenv("WHATSAPP_PROVIDER", "mock")
     monkeypatch.setenv("OTP_DELIVERY_PROVIDER", "development")
-    monkeypatch.setenv("MEDIA_STORAGE_BACKEND", "local")
+    monkeypatch.setenv("MEDIA_STORAGE_BACKEND", "r2")
+    monkeypatch.setenv("R2_ACCOUNT_ID", "test-account")
+    monkeypatch.setenv("R2_BUCKET_NAME", "test-bucket")
+    monkeypatch.setenv("R2_ACCESS_KEY_ID", "test-access-key")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "test-secret-key")
     monkeypatch.setenv("CORS_ORIGINS", "https://city-swap-frontend.onrender.com, https://custom-domain.org")
 
     assert config.CORS_ORIGINS == [
@@ -1741,7 +1747,7 @@ def test_scope_h_whatsapp_collision_retry_no_double_coin(monkeypatch):
     citizen.is_authorized = True
     citizen.preferred_language = 'en'
     citizen.conversation_state = 'AWAITING_LOCATION'
-    citizen.pending_complaint_data = '{"image_url": "/uploads/img.jpg", "waste_type": "Mixed Waste"}'
+    citizen.pending_complaint_data = '{"image_url": "r2:complaints/img.jpg", "waste_type": "Mixed Waste"}'
     citizen.ward = 'Ward 12'
     citizen.household_id = 'SHP-W12-H001'
     citizen.eco_coins = 100
@@ -1799,7 +1805,7 @@ def test_scope_h_whatsapp_retry_exhaustion_raises(monkeypatch):
     citizen.is_authorized = True
     citizen.preferred_language = 'en'
     citizen.conversation_state = 'AWAITING_LOCATION'
-    citizen.pending_complaint_data = '{"image_url": "/uploads/test.jpg", "waste_type": "Plastic Waste"}'
+    citizen.pending_complaint_data = '{"image_url": "r2:complaints/test.jpg", "waste_type": "Plastic Waste"}'
     citizen.ward = 'Ward 12'
     citizen.household_id = 'SHP-W12-H001'
     citizen.eco_coins = 100

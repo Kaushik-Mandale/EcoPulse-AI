@@ -9,7 +9,7 @@ from server.models.task import DriverTask
 from server.models.task_evidence import TaskEvidence
 from server.models.task_event import TaskEvent
 from server.models.user import User
-from server.services.media_storage import get_media_storage
+from server.services.media_storage import MediaReferenceError, get_media_storage
 
 
 def _event(db, task, actor, event, target=None, details=None):
@@ -134,11 +134,10 @@ def verification_detail(db: Session, task: DriverTask):
     complaint = db.query(Complaint).filter(Complaint.id == task.complaint_id).first()
     driver = db.query(User).filter(User.id == task.driver_id).first()
     evidence_rows = db.query(TaskEvidence).filter(TaskEvidence.task_id == task.id).order_by(TaskEvidence.id.desc()).all()
-    storage = get_media_storage()
     evidence = []
     for row in evidence_rows:
-        evidence.append({"id": row.id, "before_image_url": storage.get_url(row.before_image_ref) if row.before_image_ref else None,
-                         "after_image_url": storage.get_url(row.after_image_ref), "notes": row.collection_notes,
+        evidence.append({"id": row.id, "before_image_url": _resolve_evidence_url(row.before_image_ref),
+                         "after_image_url": _resolve_evidence_url(row.after_image_ref), "notes": row.collection_notes,
                          "collected_at": row.collected_at, "submitted_at": row.submitted_at,
                          "status": row.status, "reviewed_at": row.reviewed_at,
                          "rejection_reason": row.rejection_reason})
@@ -154,3 +153,12 @@ def verification_detail(db: Session, task: DriverTask):
             "history": [{"event_type": e.event_type, "from_status": e.from_status,
                          "to_status": e.to_status, "details": e.details, "created_at": e.created_at}
                         for e in events]}
+
+
+def _resolve_evidence_url(storage_ref: str | None) -> str | None:
+    if not storage_ref:
+        return None
+    try:
+        return get_media_storage().get_url(storage_ref)
+    except MediaReferenceError:
+        return None

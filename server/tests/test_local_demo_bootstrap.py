@@ -78,14 +78,16 @@ def test_local_demo_disables_inherited_external_delivery_credentials(monkeypatch
     monkeypatch.setenv("WHATSAPP_TOKEN", "must-be-cleared")
     monkeypatch.setenv("META_WHATSAPP_ACCESS_TOKEN", "must-be-cleared")
     monkeypatch.setenv("TWILIO_AUTH_TOKEN", "must-be-cleared")
+    monkeypatch.setenv("R2_SECRET_ACCESS_KEY", "must-be-cleared")
 
     _disable_external_delivery()
 
     assert os.environ["WHATSAPP_TOKEN"] == ""
     assert os.environ["META_WHATSAPP_ACCESS_TOKEN"] == ""
     assert os.environ["TWILIO_AUTH_TOKEN"] == ""
+    assert os.environ["R2_SECRET_ACCESS_KEY"] == ""
     assert os.environ["OTP_DELIVERY_PROVIDER"] == "development"
-    assert os.environ["MEDIA_STORAGE_BACKEND"] == "local"
+    assert os.environ["MEDIA_STORAGE_BACKEND"] == "r2"
 
 
 def test_local_demo_password_validation_reports_policy_without_echoing_input():

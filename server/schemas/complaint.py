@@ -22,6 +22,7 @@ class ComplaintResponse(BaseModel):
     time: Optional[str] = None
     statusColor: str
     image_url: Optional[str] = None
+    has_image: bool = False
     ai_status: Optional[str] = None
     ai_confidence: Optional[float] = None
     created_at: Optional[datetime] = None
