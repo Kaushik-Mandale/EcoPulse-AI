@@ -21,9 +21,13 @@ JPEG = b"\xff\xd8\xff" + (b"\x00" * 16)
 def lifecycle_context(monkeypatch):
     class MemoryStorage:
         def save_image(self, content, extension, mime_type, media_id=None):
-            return f"task-evidence-test://{media_id}{extension}"
+            return f"r2:complaints/{media_id}{extension}"
+
+        def get_url(self, storage_ref, expires_in=900):
+            return "https://mock-r2.example.test/signed"
 
     monkeypatch.setattr("server.routes.driver.get_media_storage", lambda: MemoryStorage())
+    monkeypatch.setattr("server.services.task_lifecycle_service.get_media_storage", lambda: MemoryStorage())
     db = SessionLocal()
     driver = db.query(User).filter(User.email == "ramesh@cityswap.io").first()
     admin = db.query(User).filter(User.email == "admin@cityswap.io").first()

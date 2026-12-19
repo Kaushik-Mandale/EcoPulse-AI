@@ -8,7 +8,6 @@ if _project_root not in sys.path:
 import logging
 from fastapi import FastAPI, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 from server.database.db import engine, SessionLocal
 from server.database.initialization import (
     initialize_database,
@@ -113,11 +112,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# Serve uploaded media files statically
-uploads_dir = os.path.join(os.path.dirname(__file__), "uploads")
-os.makedirs(uploads_dir, exist_ok=True)
-app.mount("/uploads", StaticFiles(directory=uploads_dir), name="uploads")
 
 # Register modular routes
 app.include_router(health.router)
