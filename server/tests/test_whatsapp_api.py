@@ -227,6 +227,110 @@ def test_photo_and_location_complaint_flow():
     assert "+20" in data["reply"] or "coins" in data["reply"].lower() or "गुण" in data["reply"]
 
 
+@pytest.mark.parametrize("legacy_pending_image", [False, True])
+def test_whatsapp_persists_stable_r2_reference_and_confirms_ticket(
+    mocked_r2_storage, monkeypatch, legacy_pending_image
+):
+    import json
+    import uuid
+    from server.database.db import SessionLocal
+    from server.models.whatsapp_session import WhatsAppCitizen
+
+    storage, mock_s3 = mocked_r2_storage
+    phone = f"91{int(uuid.uuid4().hex[:10], 16) % 10**10:010d}"
+    object_key = f"complaints/wa_{uuid.uuid4().hex}.jpg"
+    presigned_url = (
+        f"{storage.endpoint_url}/{storage.bucket_name}/{object_key}"
+        "?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+        f"&X-Amz-Credential={'c' * 120}"
+        f"&X-Amz-Signature={'s' * 180}"
+    )
+    stable_reference = f"r2:{object_key}"
+    assert len(presigned_url) > 255
+
+    db = SessionLocal()
+    citizen = WhatsAppCitizen(
+        phone_number=phone,
+        full_name="WhatsApp Regression Citizen",
+        is_authorized=True,
+        preferred_language="en",
+        conversation_state="AWAITING_LOCATION" if legacy_pending_image else "IDLE",
+        pending_complaint_data=(
+            json.dumps({"image_url": presigned_url, "waste_type": "Mixed Municipal Waste"})
+            if legacy_pending_image else None
+        ),
+    )
+    db.add(citizen)
+    db.commit()
+    sent_messages = []
+
+    def capture_outbound_message(
+        to_phone, message_text, buttons=None, interactive=None
+    ):
+        sent_messages.append((to_phone, message_text, buttons, interactive))
+        if "DHL-" in message_text:
+            verify_db = SessionLocal()
+            try:
+                assert verify_db.query(Complaint).filter(
+                    Complaint.whatsapp_citizen_id == citizen.id
+                ).count() == 1
+            finally:
+                verify_db.close()
+        return {"status": "simulated"}
+
+    monkeypatch.setattr(
+        WhatsAppService,
+        "send_meta_whatsapp",
+        staticmethod(capture_outbound_message),
+    )
+
+    try:
+        if not legacy_pending_image:
+            photo_result = WhatsAppService.handle_incoming_message(
+                db=db,
+                sender_phone=phone,
+                message_type="image",
+                media_url=presigned_url,
+            )
+            assert photo_result["status"] == "awaiting_location"
+            pending = json.loads(citizen.pending_complaint_data)
+            assert pending["image_url"] == stable_reference
+
+        location_result = WhatsAppService.handle_incoming_message(
+            db=db,
+            sender_phone=phone,
+            message_type="location",
+            latitude=21.3487,
+            longitude=74.8812,
+            message_id=f"wamid.stable_ref_{uuid.uuid4().hex}",
+        )
+
+        complaint = db.query(Complaint).filter(
+            Complaint.whatsapp_citizen_id == citizen.id
+        ).one()
+        db.refresh(complaint)
+        assert location_result["status"] == "complaint_created"
+        assert complaint.image_url == stable_reference
+        assert Complaint.__table__.c.image_url.type.length == 255
+        assert len(complaint.image_url) <= Complaint.__table__.c.image_url.type.length
+        assert complaint.tracking_number in location_result["reply"]
+        assert location_result["ticket"] == complaint.tracking_number
+        assert any(
+            location_result["ticket"] in message
+            for _, message, _, _ in sent_messages
+        )
+        mock_s3.generate_presigned_url.assert_not_called()
+    finally:
+        db.query(Complaint).filter(
+            Complaint.whatsapp_citizen_id == citizen.id
+        ).delete(synchronize_session=False)
+        db.query(WhatsAppCitizen).filter(
+            WhatsAppCitizen.id == citizen.id
+        ).delete(synchronize_session=False)
+        db.commit()
+        db.close()
+
+
 def test_text_followup_while_waiting_for_location_repeats_location_prompt():
     import uuid
 
@@ -1091,6 +1195,8 @@ def test_meta_webhook_image_to_location_real_pipeline(monkeypatch, mocked_r2_sto
             created_complaint_id = complaint.id
             assert complaint is not None
             assert complaint.image_url == stored_url
+            assert complaint.image_url.startswith("r2:")
+            assert len(complaint.image_url) <= Complaint.__table__.c.image_url.type.length
             assert "unsplash" not in complaint.image_url
             assert complaint.latitude == 21.3487
             assert complaint.longitude == 74.8812
@@ -1098,6 +1204,7 @@ def test_meta_webhook_image_to_location_real_pipeline(monkeypatch, mocked_r2_sto
             assert complaint.created_at is not None
             assert complaint.status == "Pending"
             assert complaint.tracking_number in outbound_messages[-1][1]
+            assert not mocked_r2_storage[1].generate_presigned_url.called
         finally:
             db.close()
 

@@ -84,6 +84,34 @@ def test_r2_upload_returns_stable_private_reference(r2_storage):
     mock_s3.generate_presigned_url.assert_not_called()
 
 
+def test_r2_presigned_url_normalizes_to_stable_reference(r2_storage):
+    storage, mock_s3 = r2_storage
+    presigned_url = (
+        f"{storage.endpoint_url}/{storage.bucket_name}/complaints/wa_photo.jpg"
+        "?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+        "&X-Amz-Credential=test-credential"
+        "&X-Amz-Signature=test-signature"
+    )
+
+    reference = storage.normalize_storage_reference(presigned_url)
+
+    assert reference == "r2:complaints/wa_photo.jpg"
+    assert len(reference) <= 255
+    assert "X-Amz-" not in reference
+    mock_s3.generate_presigned_url.assert_not_called()
+
+
+def test_r2_rejects_foreign_presigned_url_normalization(r2_storage):
+    storage, _ = r2_storage
+    presigned_url = (
+        "https://untrusted.example.test/ecopulse-test/complaints/photo.jpg"
+        "?X-Amz-Signature=test-signature"
+    )
+
+    with pytest.raises(UnsupportedMediaReferenceError):
+        storage.normalize_storage_reference(presigned_url)
+
+
 def test_r2_rejects_unsupported_extensions(r2_storage):
     storage, _ = r2_storage
     with pytest.raises(ValueError, match="Unsupported media extension"):
