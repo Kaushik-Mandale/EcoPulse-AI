@@ -28,9 +28,13 @@ def test_web_complaint_to_admin_verified_completion_and_secure_tracking(monkeypa
     """Exercise citizen submission, municipal assignment, Driver lifecycle, and tracking."""
     class MemoryStorage:
         def save_image(self, content, extension, mime_type, media_id=None):
-            return f"e2e-test://{media_id}{extension}"
+            return f"r2:complaints/{media_id}{extension}"
+
+        def get_url(self, storage_ref, expires_in=900):
+            return "https://mock-r2.example.test/signed"
 
     monkeypatch.setattr("server.routes.driver.get_media_storage", lambda: MemoryStorage())
+    monkeypatch.setattr("server.services.task_lifecycle_service.get_media_storage", lambda: MemoryStorage())
     db = SessionLocal()
     suffix = uuid.uuid4().hex[:10]
     ward = f"E2E Ward {suffix}"

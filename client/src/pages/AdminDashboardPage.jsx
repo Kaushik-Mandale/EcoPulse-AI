@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { resolveComplaintImage } from '../services/complaintService';
 import {
   fetchAdminMetrics, fetchAdminComplaints, assignDriverTask, downloadAdminExportCSV,
   fetchAdminDrivers,
@@ -12,6 +13,7 @@ import {
 } from '../services/adminService';
 import { getCurrentUser, logoutUser } from '../services/authService';
 import ProfileModal from '../components/ProfileModal';
+import ComplaintImage from '../components/ComplaintImage';
 import StaffProvisioningPanel, { StaffCredentialNotice } from '../components/StaffProvisioningPanel';
 import WardSelector from '../components/WardSelector';
 import InteractiveMap from '../components/InteractiveMap';
@@ -91,6 +93,8 @@ const AdminDashboardPage = ({ initialTab = 'Dashboard' }) => {
   const [complaintStatusFilter, setComplaintStatusFilter] = useState('All statuses');
   const [complaintWardFilter, setComplaintWardFilter] = useState('All wards');
   const [selectedComplaint, setSelectedComplaint] = useState(null);
+  const [complaintImageUrl, setComplaintImageUrl] = useState(null);
+  const [complaintImageLoading, setComplaintImageLoading] = useState(false);
   const [complaintOperations, setComplaintOperations] = useState(null);
   const [complaintDetailsLoading, setComplaintDetailsLoading] = useState(false);
   const [complaintDetailsError, setComplaintDetailsError] = useState('');
@@ -110,6 +114,24 @@ const AdminDashboardPage = ({ initialTab = 'Dashboard' }) => {
   const [binSearch, setBinSearch] = useState('');
   
   const [broadcastContent, setBroadcastContent] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    setComplaintImageUrl(null);
+
+    if (!selectedComplaint?.has_image) {
+      setComplaintImageLoading(false);
+      return () => { cancelled = true; };
+    }
+
+    setComplaintImageLoading(true);
+    resolveComplaintImage(selectedComplaint.id)
+      .then((url) => { if (!cancelled) setComplaintImageUrl(url); })
+      .catch(() => { if (!cancelled) setComplaintImageUrl(''); })
+      .finally(() => { if (!cancelled) setComplaintImageLoading(false); });
+
+    return () => { cancelled = true; };
+  }, [selectedComplaint]);
 
   const loadData = async () => {
     setDashboardLoading(true);
@@ -1960,6 +1982,15 @@ const AdminDashboardPage = ({ initialTab = 'Dashboard' }) => {
                   <div><dt className="text-xs text-slate-500">Reported</dt><dd className="font-semibold">{complaintOperations.complaint.time ? new Date(complaintOperations.complaint.time).toLocaleString() : 'Unavailable'}</dd></div>
                   <div className="sm:col-span-2"><dt className="text-xs text-slate-500">Description</dt><dd className="whitespace-pre-wrap font-medium">{complaintOperations.complaint.description || 'No description supplied.'}</dd></div>
                 </dl>
+                <section aria-label="Complaint photo">
+                  <ComplaintImage
+                    src={complaintImageUrl}
+                    hasImage={selectedComplaint.has_image}
+                    loading={complaintImageLoading}
+                    alt="Complaint evidence"
+                    containerClassName="min-h-36 max-h-80 w-full border border-slate-200"
+                  />
+                </section>
                 <section className="rounded-xl border border-slate-200 p-4">
                   <h3 className="font-bold">Collection task and evidence</h3>
                   {!complaintOperations.task ? <p className="mt-2 text-sm text-slate-600">No task is assigned yet.</p> : <>

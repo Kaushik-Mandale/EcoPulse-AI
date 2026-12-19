@@ -97,7 +97,7 @@ def get_complaint_image_url(
       - Assigned Driver: access to images for complaints linked to their tasks
       - Citizen: access strictly to their own submitted complaint images
       - Anonymous Citizen Tracking: requires high-entropy tracking token
-    Generates a short-lived signed URL for Supabase storage or returns local path.
+    Generates a short-lived R2 URL only after complaint-level authorization.
     """
     tracking_token = token or x_tracking_token
     return ComplaintService.authorize_and_resolve_image(db, complaint_id, current_user, tracking_token)

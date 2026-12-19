@@ -48,9 +48,9 @@ services:
       # Set this in Render only if using Twilio (WHATSAPP_PROVIDER=twilio)
       - key: TWILIO_WEBHOOK_URL
         sync: false
-      # Cloudflare R2 Object Storage (Set MEDIA_STORAGE_BACKEND to 'r2' for production)
+      # Private Cloudflare R2 Object Storage
       - key: MEDIA_STORAGE_BACKEND
-        value: "supabase"
+        value: "r2"
       - key: R2_ACCOUNT_ID
         sync: false
       - key: R2_BUCKET_NAME
@@ -59,17 +59,6 @@ services:
         sync: false
       - key: R2_SECRET_ACCESS_KEY
         sync: false
-      - key: R2_PUBLIC_URL
-        sync: false
-      # Supabase Storage (Set MEDIA_STORAGE_BACKEND to 'supabase' for production)
-      - key: SUPABASE_URL
-        sync: false
-      - key: SUPABASE_SERVICE_ROLE_KEY
-        sync: false
-      - key: SUPABASE_STORAGE_BUCKET
-        value: "complaint-images"
-      - key: SUPABASE_SIGNED_URL_TTL_SECONDS
-        value: "900" 
 
   # --------------------------------------------------
   # Frontend Static Web App (React + Vite)

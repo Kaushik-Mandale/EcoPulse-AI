@@ -669,14 +669,17 @@ authorization.
 
 ## 🌐 Deployment Guide (Render Blueprint)
 
-The repository includes a **Render Blueprint** ([`render.yaml`](./render.yaml)):
+The repository includes a **Render Blueprint** ([`render.yaml`](./render.yaml))
+for the existing Render services. Reconcile it with those services; do not
+create a second backend or database.
 
-1. **Push your code to GitHub / GitLab**.
-2. Go to your [Render Dashboard](https://dashboard.render.com/) and click **New + ➔ Blueprint**.
-3. Connect your repository. Render automatically provisions:
-   - **`city-swap-backend`**: FastAPI web service running with `uvicorn server.main:app --host 0.0.0.0 --port 10000`.
-   - **`city-swap-frontend`**: React Static Site with automatic SPA fallback to `/index.html` and `/api/*` reverse-proxy routing.
-4. Set the `DATABASE_URL` and `SECRET_KEY` environment variables in the Render dashboard and deploy!
+Configure the existing backend service with `DATABASE_URL`, `SECRET_KEY`,
+`MEDIA_STORAGE_BACKEND=r2`, `R2_ACCOUNT_ID`, `R2_BUCKET_NAME`,
+`R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY`. `R2_ENDPOINT_URL` is optional
+when it can be derived from the account ID. Keep the bucket private and leave
+`R2_PUBLIC_URL` unset. Confirm the effective values in Render before any
+controlled staging deployment; this repository change does not update the live
+service configuration.
 
 ---
 

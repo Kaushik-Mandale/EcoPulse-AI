@@ -243,7 +243,7 @@ def test_text_followup_while_waiting_for_location_repeats_location_prompt():
             "phone": phone,
             "message": "",
             "type": "image",
-            "media_url": "/uploads/whatsapp/test-followup.jpg",
+            "media_url": "r2:complaints/test-followup.jpg",
         },
     )
     assert photo.status_code == 200
@@ -283,7 +283,7 @@ def test_invalid_location_does_not_create_complaint_or_use_fallback_coordinates(
             "phone": phone,
             "message": "",
             "type": "image",
-            "media_url": "/uploads/whatsapp/test-invalid-location.jpg",
+            "media_url": "r2:complaints/test-invalid-location.jpg",
         },
     )
     assert photo.status_code == 200
@@ -729,9 +729,9 @@ def test_simulator_remains_disabled_for_normalized_production_environment(
 # =================================================================
 
 import os
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from server.services.whatsapp_service import WhatsAppService, validate_image_content, MediaValidationError
-from server.services.media_storage import get_media_storage
+from server.services.media_storage import R2MediaStorage, set_media_storage
 from server.models.complaint import Complaint
 from server.models.whatsapp_session import WhatsAppCitizen as _WhatsAppCitizenModel
 
@@ -742,6 +742,21 @@ _Citizen1B = _WhatsAppCitizenModel
 SAMPLE_JPEG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00" + b"\x11" * 200
 SAMPLE_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x10\x00\x00\x00\x10\x08\x06\x00\x00\x00" + b"\x22" * 200
 SAMPLE_WEBP = b"RIFF\x30\x00\x00\x00WEBPVP8 \x24\x00\x00\x00" + b"\x33" * 200
+
+
+@pytest.fixture
+def mocked_r2_storage():
+    mock_s3 = MagicMock()
+    storage = R2MediaStorage(
+        account_id="mock-account",
+        bucket_name="ecopulse-media",
+        access_key_id="mock-key",
+        secret_access_key="mock-secret",
+        s3_client=mock_s3,
+    )
+    set_media_storage(storage)
+    yield storage, mock_s3
+    set_media_storage(None)
 
 
 def _mock_meta_get(mock_media_id: str, content: bytes, mime_type: str = "image/jpeg", meta_status: int = 200, bin_status: int = 200):
@@ -816,12 +831,11 @@ def test_media_validation_invalid_corrupted_rejected():
         validate_image_content(b"\xff\xd8")
 
 
-def test_meta_media_pipeline_jpeg_success():
-    # A. Metadata retrieval, B. Binary download, C. JPEG, J. Local storage persistence
+def test_meta_media_pipeline_jpeg_success(mocked_r2_storage):
+    # A. Metadata retrieval, B. Binary download, C. JPEG, J. R2 persistence
     orig_token = config.WHATSAPP_TOKEN
     config.WHATSAPP_TOKEN = "test_meta_token_val_1"
     media_id = "test_media_wamid_jpeg_100"
-    created_path = None
     try:
         with patch.object(httpx.Client, "get", side_effect=_mock_meta_get(media_id, SAMPLE_JPEG, "image/jpeg")):
             res = WhatsAppService.fetch_and_store_meta_media(media_id)
@@ -829,25 +843,47 @@ def test_meta_media_pipeline_jpeg_success():
             assert res["mime_type"] == "image/jpeg"
             assert res["media_id"] == media_id
             assert res["file_size"] == len(SAMPLE_JPEG)
-            assert res["storage_ref"].startswith("/uploads/whatsapp/")
+            assert res["storage_ref"].startswith("r2:complaints/wa_")
             assert res["storage_ref"].endswith(".jpg")
-
-            # Verify persisted file exists on filesystem (J)
-            filename = os.path.basename(res["storage_ref"])
-            created_path = os.path.join(get_media_storage().upload_dir, filename)
-            assert os.path.isfile(created_path)
-            assert os.path.getsize(created_path) == len(SAMPLE_JPEG)
+            assert mocked_r2_storage[1].put_object.call_args.kwargs["Body"] == SAMPLE_JPEG
     finally:
         config.WHATSAPP_TOKEN = orig_token
-        if created_path and os.path.exists(created_path):
-            os.remove(created_path)
 
 
-def test_meta_media_pipeline_png_and_webp_success():
+def test_meta_media_pipeline_stores_r2_object_reference(monkeypatch):
+    mock_s3 = MagicMock()
+    r2_storage = R2MediaStorage(
+        account_id="mock-account",
+        bucket_name="ecopulse-media",
+        access_key_id="mock-key",
+        secret_access_key="mock-secret",
+        s3_client=mock_s3,
+    )
+    set_media_storage(r2_storage)
+    monkeypatch.setattr(config, "WHATSAPP_TOKEN", "test_meta_token_r2")
+    media_id = "test_media_wamid_r2"
+
+    try:
+        with patch.object(httpx.Client, "get", side_effect=_mock_meta_get(media_id, SAMPLE_JPEG, "image/jpeg")):
+            res = WhatsAppService.fetch_and_store_meta_media(media_id)
+
+        assert res["success"] is True
+        assert res["storage_ref"].startswith("r2:complaints/wa_")
+        assert res["storage_ref"].endswith(".jpg")
+        assert mock_s3.put_object.called
+        call_kwargs = mock_s3.put_object.call_args.kwargs
+        assert call_kwargs["Bucket"] == "ecopulse-media"
+        assert call_kwargs["ContentType"] == "image/jpeg"
+        assert call_kwargs["Body"] == SAMPLE_JPEG
+        assert not mock_s3.generate_presigned_url.called
+    finally:
+        set_media_storage(None)
+
+
+def test_meta_media_pipeline_png_and_webp_success(mocked_r2_storage):
     # D. PNG accepted, E. WebP accepted
     orig_token = config.WHATSAPP_TOKEN
     config.WHATSAPP_TOKEN = "test_meta_token_val_2"
-    cleaned_files = []
     try:
         # PNG
         media_png = "test_media_png_200"
@@ -855,8 +891,8 @@ def test_meta_media_pipeline_png_and_webp_success():
             res_png = WhatsAppService.fetch_and_store_meta_media(media_png)
             assert res_png["success"] is True
             assert res_png["mime_type"] == "image/png"
+            assert res_png["storage_ref"].startswith("r2:complaints/wa_")
             assert res_png["storage_ref"].endswith(".png")
-            cleaned_files.append(os.path.join(get_media_storage().upload_dir, os.path.basename(res_png["storage_ref"])))
 
         # WebP
         media_webp = "test_media_webp_300"
@@ -864,13 +900,11 @@ def test_meta_media_pipeline_png_and_webp_success():
             res_webp = WhatsAppService.fetch_and_store_meta_media(media_webp)
             assert res_webp["success"] is True
             assert res_webp["mime_type"] == "image/webp"
+            assert res_webp["storage_ref"].startswith("r2:complaints/wa_")
             assert res_webp["storage_ref"].endswith(".webp")
-            cleaned_files.append(os.path.join(get_media_storage().upload_dir, os.path.basename(res_webp["storage_ref"])))
+        assert mocked_r2_storage[1].put_object.call_count == 2
     finally:
         config.WHATSAPP_TOKEN = orig_token
-        for f in cleaned_files:
-            if os.path.exists(f):
-                os.remove(f)
 
 
 def test_meta_media_pipeline_failures_handled_safely():
@@ -905,7 +939,7 @@ def test_meta_media_pipeline_failures_handled_safely():
         config.WHATSAPP_TOKEN = orig_token
 
 
-def test_meta_webhook_image_to_location_real_pipeline(monkeypatch):
+def test_meta_webhook_image_to_location_real_pipeline(monkeypatch, mocked_r2_storage):
     # K. Pending complaint data contains real stored image reference
     # L. Location message creates complaint using stored image reference
     # M. Unsplash fallback is NOT used
@@ -923,7 +957,6 @@ def test_meta_webhook_image_to_location_real_pipeline(monkeypatch):
             outbound_messages.append((phone, message)) or {"status": "simulated"}
         ),
     )
-    created_path = None
     # Use unique message IDs per test run to avoid idempotency false-positives
     run_id = uuid.uuid4().hex[:12]
     media_id = f"wamid_real_pipeline_media_{run_id}"
@@ -998,16 +1031,14 @@ def test_meta_webhook_image_to_location_real_pipeline(monkeypatch):
             assert citizen.conversation_state == "AWAITING_LOCATION"
             pending = json.loads(citizen.pending_complaint_data)
             stored_url = pending["image_url"]
-            assert stored_url.startswith("/uploads/whatsapp/")
+            assert stored_url.startswith("r2:complaints/wa_")
             assert "unsplash.com" not in stored_url
             assert pending["media_id"] == media_id
             assert pending["mime_type"] == "image/jpeg"
             assert outbound_messages[-1][0] == sender
             assert "Location" in outbound_messages[-1][1]
 
-            filename = os.path.basename(stored_url)
-            created_path = os.path.join(get_media_storage().upload_dir, filename)
-            assert os.path.isfile(created_path)
+            assert mocked_r2_storage[1].put_object.called
         finally:
             db.close()
 
@@ -1073,8 +1104,6 @@ def test_meta_webhook_image_to_location_real_pipeline(monkeypatch):
     finally:
         config.META_APP_SECRET = orig_secret
         config.WHATSAPP_TOKEN = orig_token
-        if created_path and os.path.exists(created_path):
-            os.remove(created_path)
         # Cleanup: remove test citizen and processed message records to avoid pollution
         _cleanup_db = SessionLocal()
         try:
@@ -1097,12 +1126,11 @@ def test_meta_webhook_image_to_location_real_pipeline(monkeypatch):
             _cleanup_db.close()
 
 
-def test_meta_media_token_never_logged_or_exposed(caplog):
+def test_meta_media_token_never_logged_or_exposed(caplog, mocked_r2_storage):
     # N. No WhatsApp token appears in logs/errors/responses
     orig_token = config.WHATSAPP_TOKEN
     secret_token_str = "SUPER_SECRET_TOKEN_NEVER_LOG_99999"
     config.WHATSAPP_TOKEN = secret_token_str
-    created_path = None
     media_id = "test_media_token_privacy_001"
 
     try:
@@ -1111,7 +1139,6 @@ def test_meta_media_token_never_logged_or_exposed(caplog):
             with patch.object(httpx.Client, "get", side_effect=_mock_meta_get(media_id, SAMPLE_JPEG)):
                 res_ok = WhatsAppService.fetch_and_store_meta_media(media_id)
                 assert res_ok["success"] is True
-                created_path = os.path.join(get_media_storage().upload_dir, os.path.basename(res_ok["storage_ref"]))
 
             # 2. Failure flow
             with patch.object(httpx.Client, "get", side_effect=_mock_meta_get("fail_token_test", SAMPLE_JPEG, meta_status=401)):
@@ -1126,8 +1153,6 @@ def test_meta_media_token_never_logged_or_exposed(caplog):
 
     finally:
         config.WHATSAPP_TOKEN = orig_token
-        if created_path and os.path.exists(created_path):
-            os.remove(created_path)
 
 
 # -----------------------------------------------------------------
@@ -1172,7 +1197,7 @@ def test_whatsapp_citizen_unambiguous_phone_match():
             household_id="SHP-W12-H1042",
             is_authorized=True,
             conversation_state="AWAITING_LOCATION",
-            pending_complaint_data=json.dumps({"image_url": "/uploads/whatsapp/test.jpg", "waste_type": "Mixed Waste"})
+            pending_complaint_data=json.dumps({"image_url": "r2:complaints/test.jpg", "waste_type": "Mixed Waste"})
         )
         db.add(w_citizen)
         db.commit()
@@ -1233,7 +1258,7 @@ def test_whatsapp_sender_no_matching_citizen_account():
             household_id="SHP-W12-H9999",
             is_authorized=True,
             conversation_state="AWAITING_LOCATION",
-            pending_complaint_data=json.dumps({"image_url": "/uploads/whatsapp/test_guest.jpg", "waste_type": "Plastic Waste"})
+            pending_complaint_data=json.dumps({"image_url": "r2:complaints/test_guest.jpg", "waste_type": "Plastic Waste"})
         )
         db.add(w_citizen)
         db.commit()
@@ -1301,7 +1326,7 @@ def test_whatsapp_sender_ambiguous_duplicate_phone_matches():
             household_id="SHP-W12-H1111",
             is_authorized=True,
             conversation_state="AWAITING_LOCATION",
-            pending_complaint_data=json.dumps({"image_url": "/uploads/whatsapp/ambig.jpg", "waste_type": "Mixed Waste"})
+            pending_complaint_data=json.dumps({"image_url": "r2:complaints/ambig.jpg", "waste_type": "Mixed Waste"})
         )
         db.add(w_citizen)
         db.commit()
@@ -1401,7 +1426,7 @@ def test_dynamic_driver_assignment_least_active_workload():
             ward="Ward 12",
             household_id="SHP-W12-H7777",
             conversation_state="AWAITING_LOCATION",
-            pending_complaint_data=json.dumps({"image_url": "/uploads/whatsapp/workload.jpg", "waste_type": "Mixed Waste"})
+            pending_complaint_data=json.dumps({"image_url": "r2:complaints/workload.jpg", "waste_type": "Mixed Waste"})
         )
         db.add(w_citizen)
         db.commit()
@@ -1454,7 +1479,7 @@ def test_no_eligible_driver_retains_unassigned_complaint_and_task():
             household_id=f"SHP-W99-H{random.randint(1000, 9999)}",
             conversation_state="AWAITING_LOCATION",
             pending_complaint_data=json.dumps({
-                "image_url": "/uploads/whatsapp/nodriver.jpg",
+                "image_url": "r2:complaints/nodriver.jpg",
                 "waste_type": "Mixed Waste"
             })
         )
@@ -1561,9 +1586,13 @@ def test_whatsapp_assignment_uses_linked_profile_ward_and_retry_is_idempotent(mo
     try:
         class MemoryStorage:
             def save_image(self, content, extension, mime_type, media_id=None):
-                return f"whatsapp-e2e-test://{media_id}{extension}"
+                return f"r2:complaints/{media_id}{extension}"
+
+            def get_url(self, storage_ref, expires_in=900):
+                return "https://mock-r2.example.test/signed"
 
         monkeypatch.setattr("server.routes.driver.get_media_storage", lambda: MemoryStorage())
+        monkeypatch.setattr("server.services.task_lifecycle_service.get_media_storage", lambda: MemoryStorage())
         linked_user = User(full_name="Ward A Reporter", phone=sender, role="citizen", ward="Ward A",
                            is_active=True, is_verified=True, account_status="active")
         same_ward = User(full_name="Ward A Driver", email=f"driver-a-{run_id}@test.invalid",
@@ -1588,7 +1617,7 @@ def test_whatsapp_assignment_uses_linked_profile_ward_and_retry_is_idempotent(mo
             phone_number=sender, user_id=linked_user.id, is_authorized=True,
             ward="Ward B",  # Deliberately conflicts with the linked server profile.
             conversation_state="AWAITING_LOCATION",
-            pending_complaint_data=json.dumps({"image_url": "/uploads/whatsapp/ward-test.jpg", "waste_type": "Mixed Waste"}),
+            pending_complaint_data=json.dumps({"image_url": "r2:complaints/ward-test.jpg", "waste_type": "Mixed Waste"}),
         )
         db.add(citizen)
         processed = WhatsAppProcessedMessage(message_id=message_id, phone_number=sender,
@@ -1678,7 +1707,7 @@ def test_no_same_ward_driver_leaves_complaint_unassigned_then_admin_can_assign()
         citizen = WhatsAppCitizen(
             phone_number=sender, user_id=linked_user.id, is_authorized=True, ward="Ward B",
             conversation_state="AWAITING_LOCATION",
-            pending_complaint_data=json.dumps({"image_url": "/uploads/whatsapp/no-same-ward.jpg", "waste_type": "Mixed Waste"}),
+            pending_complaint_data=json.dumps({"image_url": "r2:complaints/no-same-ward.jpg", "waste_type": "Mixed Waste"}),
         )
         db.add(citizen)
         db.commit()
@@ -1805,7 +1834,7 @@ def test_duplicate_webhook_delivery_idempotency_for_tasks_and_complaints():
             is_authorized=True,
             household_id=unique_household,
             conversation_state="AWAITING_LOCATION",
-            pending_complaint_data=json.dumps({"image_url": "/uploads/whatsapp/idem.jpg", "waste_type": "Mixed Waste"})
+            pending_complaint_data=json.dumps({"image_url": "r2:complaints/idem.jpg", "waste_type": "Mixed Waste"})
         )
         db.add(w_citizen)
         db.commit()
@@ -2032,7 +2061,7 @@ def test_atomic_complaint_task_rollback_on_task_persistence_failure(monkeypatch)
             ward="Ward 12",
             eco_coins=100,
             conversation_state="AWAITING_LOCATION",
-            pending_complaint_data=json.dumps({"image_url": "/uploads/whatsapp/atomic.jpg", "waste_type": "Mixed Waste"})
+            pending_complaint_data=json.dumps({"image_url": "r2:complaints/atomic.jpg", "waste_type": "Mixed Waste"})
         )
         db.add(w_citizen)
         db.commit()
@@ -2110,7 +2139,7 @@ def test_webhook_transient_failure_then_successful_retry():
             ward="Ward 12",
             eco_coins=100,
             conversation_state="AWAITING_LOCATION",
-            pending_complaint_data=json.dumps({"image_url": "/uploads/whatsapp/retry.jpg", "waste_type": "Mixed Waste"})
+            pending_complaint_data=json.dumps({"image_url": "r2:complaints/retry.jpg", "waste_type": "Mixed Waste"})
         )
         db.add(w_citizen)
         db.commit()
@@ -2273,7 +2302,7 @@ def test_webhook_concurrent_duplicate_delivery_state_machine_safety():
             ward="Ward 12",
             eco_coins=100,
             conversation_state="AWAITING_LOCATION",
-            pending_complaint_data=json.dumps({"image_url": "/uploads/whatsapp/conc.jpg", "waste_type": "Mixed Waste"})
+            pending_complaint_data=json.dumps({"image_url": "r2:complaints/conc.jpg", "waste_type": "Mixed Waste"})
         )
         db.add(w_citizen)
         db.commit()
@@ -2365,7 +2394,7 @@ def test_webhook_failure_after_handler_commit_does_not_duplicate_on_retry(monkey
             ward="Ward 12",
             eco_coins=100,
             conversation_state="AWAITING_LOCATION",
-            pending_complaint_data=json.dumps({"image_url": "/uploads/whatsapp/pfail.jpg", "waste_type": "Mixed Waste"})
+            pending_complaint_data=json.dumps({"image_url": "r2:complaints/pfail.jpg", "waste_type": "Mixed Waste"})
         )
         db.add(w_citizen)
         db.commit()
@@ -2421,7 +2450,7 @@ def test_webhook_failure_after_handler_commit_does_not_duplicate_on_retry(monkey
         # -------------------------------------------------------------------------
         # Attempt 2: Meta retries with same message ID (un-patched)
         # -------------------------------------------------------------------------
-        monkeypatch.undo()
+        monkeypatch.setattr(WhatsAppService, "handle_incoming_message", real_handle)
 
         res2 = client.post("/api/whatsapp/webhook", content=raw_bytes, headers=headers)
         assert res2.status_code == 200
@@ -2501,7 +2530,7 @@ def test_webhook_concurrent_failed_retry_ownership():
             ward="Ward 12",
             eco_coins=100,
             conversation_state="AWAITING_LOCATION",
-            pending_complaint_data=json.dumps({"image_url": "/uploads/whatsapp/cretry.jpg", "waste_type": "Mixed Waste"})
+            pending_complaint_data=json.dumps({"image_url": "r2:complaints/cretry.jpg", "waste_type": "Mixed Waste"})
         )
         db.add(w_citizen)
         # Pre-seed a FAILED message record
@@ -2615,7 +2644,7 @@ def test_webhook_post_commit_failure_recovery_returns_original_confirmation_and_
             ward="Ward 12",
             eco_coins=100,
             conversation_state="AWAITING_LOCATION",
-            pending_complaint_data=json.dumps({"image_url": "/uploads/whatsapp/recov.jpg", "waste_type": "Mixed Waste"})
+            pending_complaint_data=json.dumps({"image_url": "r2:complaints/recov.jpg", "waste_type": "Mixed Waste"})
         )
         db.add(w_citizen)
         db.commit()
@@ -2730,7 +2759,7 @@ def test_whatsapp_complaint_visible_in_admin_complaints_api():
     msg_id = f"wamid.admin_vis_{run_id}"
     sender = f"91983{random.randint(1000000, 9999999)}"
     unique_household = f"SHP-ADMIN-{run_id}"
-    image_url = f"/uploads/whatsapp/complaint_{run_id}.jpg"
+    image_url = f"r2:complaints/complaint_{run_id}.jpg"
 
     orig_secret = config.META_APP_SECRET
     config.META_APP_SECRET = "job1jb_admin_vis_secret"
@@ -2817,7 +2846,8 @@ def test_whatsapp_complaint_visible_in_admin_complaints_api():
         assert item["type"] == "Plastic Waste"
         assert item["status"] == "Pending"
         assert item["location"] == complaint.location_address
-        assert item["image_url"] == image_url
+        assert item["has_image"] is True
+        assert item["image_url"] == f"/api/complaints/{tracking_number}/image"
 
     finally:
         config.META_APP_SECRET = orig_secret

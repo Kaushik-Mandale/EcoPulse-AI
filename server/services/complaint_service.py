@@ -1,7 +1,11 @@
 import hmac
 import hashlib
 from fastapi import HTTPException, status
-from server.services.media_storage import get_media_storage
+from server.services.media_storage import (
+    MediaReferenceError,
+    R2MediaStorage,
+    get_media_storage,
+)
 from server.utils.security import get_jwt_secret
 from server.utils.config import config
 import secrets
@@ -327,16 +331,18 @@ class ComplaintService:
     @staticmethod
     def _format_resolved_image(complaint: Complaint) -> dict:
         raw_ref = complaint.image_url
-        storage = get_media_storage()
-        resolved_url = storage.get_url(raw_ref)
-        is_supabase = raw_ref.startswith("supabase:")
-        is_local = raw_ref.startswith("/uploads")
-        ttl = getattr(config, "SUPABASE_SIGNED_URL_TTL_SECONDS", 900) if is_supabase else None
+        try:
+            resolved_url = get_media_storage().get_url(raw_ref)
+        except MediaReferenceError:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Complaint image is unavailable.",
+            ) from None
         return {
             "url": resolved_url,
             "complaint_id": complaint.tracking_number,
-            "storage_type": "supabase" if is_supabase else ("local" if is_local else "external"),
-            "expires_in": ttl
+            "storage_type": "r2",
+            "expires_in": R2MediaStorage.PRESIGNED_URL_TTL_SECONDS,
         }
 
     @staticmethod
@@ -468,19 +474,16 @@ class ComplaintService:
     def _resolve_image_url(raw_url: Optional[str], tracking_number: Optional[str] = None) -> Optional[str]:
         """Resolves an image reference safely for public complaint responses.
 
-        - 'supabase:...' references: Never leak signed Supabase URLs into public list responses.
-          Instead, returns a mediated endpoint URL pointing to the authorized backend endpoint.
-        - '/uploads/...' local paths: returned unchanged.
-        - 'http(s)://...' or 'data:...' URLs: returned unchanged.
+        R2 references resolve only through the authorized image endpoint.
         - None: None
         """
         if not raw_url:
             return raw_url
-        if raw_url.startswith("supabase:") or raw_url.startswith("r2:"):
+        if raw_url.startswith("r2:"):
             if tracking_number:
                 return f"/api/complaints/{tracking_number}/image"
             return None
-        return raw_url
+        return None
 
     @staticmethod
     def _status_color(c: Complaint) -> str:
@@ -507,6 +510,7 @@ class ComplaintService:
             time=c.created_at.isoformat() if c.created_at else None,
             statusColor=status_color,
             image_url=ComplaintService._resolve_image_url(c.image_url, c.tracking_number),
+            has_image=bool(c.image_url),
             ai_status=c.ai_status,
             ai_confidence=c.ai_confidence,
             created_at=c.created_at,
