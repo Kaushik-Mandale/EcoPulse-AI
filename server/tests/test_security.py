@@ -1865,7 +1865,7 @@ def test_scope_h_whatsapp_unrelated_integrity_error_not_retried(monkeypatch):
     citizen.is_authorized = True
     citizen.preferred_language = 'en'
     citizen.conversation_state = 'AWAITING_LOCATION'
-    citizen.pending_complaint_data = '{"image_url": "/img.jpg", "waste_type": "Mixed Waste"}'
+    citizen.pending_complaint_data = '{"image_url": "r2:complaints/img.jpg", "waste_type": "Mixed Waste"}'
     citizen.ward = 'Ward 12'
     citizen.household_id = 'SHP-W12-H002'
     citizen.eco_coins = 80

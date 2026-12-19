@@ -10,6 +10,7 @@ from server.services.media_storage import (
     R2MediaStorage,
     UnsupportedMediaReferenceError,
     get_media_storage,
+    normalize_complaint_image_reference,
     set_media_storage,
 )
 from server.utils.config import config
@@ -110,6 +111,29 @@ def test_r2_rejects_foreign_presigned_url_normalization(r2_storage):
 
     with pytest.raises(UnsupportedMediaReferenceError):
         storage.normalize_storage_reference(presigned_url)
+
+
+def test_complaint_image_reference_rejects_external_and_oversized_values(r2_storage):
+    storage, _ = r2_storage
+    set_media_storage(storage)
+
+    with pytest.raises(UnsupportedMediaReferenceError):
+        normalize_complaint_image_reference(
+            "https://untrusted.example.test/complaints/photo.jpg",
+            max_length=255,
+        )
+
+    with pytest.raises(UnsupportedMediaReferenceError):
+        normalize_complaint_image_reference(
+            "r2:private/photo.jpg",
+            max_length=255,
+        )
+
+    with pytest.raises(UnsupportedMediaReferenceError):
+        normalize_complaint_image_reference(
+            f"r2:complaints/{'a' * 260}.jpg",
+            max_length=255,
+        )
 
 
 def test_r2_rejects_unsupported_extensions(r2_storage):
