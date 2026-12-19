@@ -365,6 +365,33 @@ def normalize_presigned_r2_url(reference: str) -> str:
     return storage.normalize_storage_reference(reference)
 
 
+def normalize_complaint_image_reference(reference: str, max_length: int) -> str:
+    """Validate a complaint image reference at the database persistence boundary."""
+    storage = get_media_storage()
+    if not isinstance(storage, R2MediaStorage):
+        raise UnsupportedMediaReferenceError(
+            "Complaint images require the configured private R2 storage provider."
+        )
+
+    stable_reference = storage.normalize_storage_reference(reference)
+    object_key = storage._object_key(stable_reference)
+    if (
+        storage.prefix != "complaints"
+        or not object_key.startswith("complaints/")
+        or "?" in object_key
+        or "#" in object_key
+        or "x-amz-signature" in stable_reference.casefold()
+    ):
+        raise UnsupportedMediaReferenceError(
+            "Media reference is not a valid complaint image object."
+        )
+    if len(stable_reference) > max_length:
+        raise UnsupportedMediaReferenceError(
+            "Complaint image reference exceeds the database column limit."
+        )
+    return stable_reference
+
+
 def set_media_storage(storage: Optional[BaseMediaStorage]) -> None:
     """Override the R2 provider in tests or controlled application setup."""
     global _storage_instance

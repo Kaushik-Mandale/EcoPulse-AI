@@ -489,7 +489,7 @@ def test_complaint_creation_regression(db, auth_citizen):
         db,
         auth_citizen.phone_number,
         "image",
-        media_url="https://lookaside.fbsbx.com/test_image.jpg"
+        media_url="r2:complaints/test_image.jpg"
     )
     assert photo_res["status"] == "awaiting_location"
 
@@ -522,7 +522,7 @@ def test_photo_submission_triggers_photo_ack_and_location_request(db, auth_citiz
         db,
         auth_citizen.phone_number,
         "image",
-        media_url="https://lookaside.fbsbx.com/sample_waste_photo.jpg"
+        media_url="r2:complaints/sample_waste_photo.jpg"
     )
 
     assert res["status"] == "awaiting_location"
@@ -547,7 +547,7 @@ def test_manual_address_fallback_for_waste_complaint(db, auth_citizen):
         db,
         auth_citizen.phone_number,
         "image",
-        media_url="https://lookaside.fbsbx.com/manual_waste.jpg"
+        media_url="r2:complaints/manual_waste.jpg"
     )
 
     # Step 2: Send Address in English format
@@ -576,7 +576,7 @@ def test_manual_address_fallback_for_waste_complaint(db, auth_citizen):
         db,
         auth_citizen.phone_number,
         "image",
-        media_url="https://lookaside.fbsbx.com/manual_waste2.jpg"
+        media_url="r2:complaints/manual_waste2.jpg"
     )
     addr_mr_res = WhatsAppService.handle_incoming_message(
         db,
@@ -887,7 +887,7 @@ def test_manual_waste_and_event_address_sets_null_coordinates(db, auth_citizen, 
         db,
         auth_citizen.phone_number,
         "image",
-        media_url="https://lookaside.fbsbx.com/test_manual_null.jpg"
+        media_url="r2:complaints/test_manual_null.jpg"
     )
     exact_waste_addr = "Near Old Bus Stand, Sakri Road, Dhule 424001"
     res_waste = WhatsAppService.handle_incoming_message(
@@ -946,7 +946,7 @@ def test_genuine_location_pin_preserves_actual_coordinates(db, auth_citizen, fut
         db,
         auth_citizen.phone_number,
         "image",
-        media_url="https://lookaside.fbsbx.com/test_genuine_pin.jpg"
+        media_url="r2:complaints/test_genuine_pin.jpg"
     )
     res_waste = WhatsAppService.handle_incoming_message(
         db,
@@ -1015,7 +1015,7 @@ def test_waste_photo_triggers_bilingual_location_request_button(db, auth_citizen
         db,
         auth_citizen.phone_number,
         "image",
-        media_url="https://lookaside.fbsbx.com/sample_waste_bilingual.jpg"
+        media_url="r2:complaints/sample_waste_bilingual.jpg"
     )
 
     assert res["status"] == "awaiting_location"
@@ -1046,7 +1046,7 @@ def test_incoming_location_persists_coordinates_and_optional_name_address(db, au
         db,
         auth_citizen.phone_number,
         "image",
-        media_url="https://lookaside.fbsbx.com/waste_with_meta_loc.jpg"
+        media_url="r2:complaints/waste_with_meta_loc.jpg"
     )
 
     # Step 2: Inbound location with coordinates and optional name/address
@@ -1091,7 +1091,7 @@ def test_location_cancellation_gracefully_resets_session(db, auth_citizen):
         db,
         auth_citizen.phone_number,
         "image",
-        media_url="https://lookaside.fbsbx.com/waste_cancel.jpg"
+        media_url="r2:complaints/waste_cancel.jpg"
     )
     db.refresh(auth_citizen)
     assert auth_citizen.conversation_state == "AWAITING_LOCATION"

@@ -20,6 +20,7 @@ from server.models.user import User
 from server.models.event_report import EventReport
 from server.services.media_storage import (
     get_media_storage,
+    normalize_complaint_image_reference,
     normalize_presigned_r2_url,
 )
 from server.services.complaint_service import _is_tracking_number_collision
@@ -1814,6 +1815,15 @@ class WhatsAppService:
                 try:
                     household_tag = f" {citizen.household_id}" if citizen.household_id else ""
                     description = f"Reported via WhatsApp by linked citizen{household_tag} (EcoPulse AI)."
+                    image_url_length = Complaint.__table__.c.image_url.type.length
+                    if image_url_length is None:
+                        raise RuntimeError(
+                            "Complaint image_url column must have a defined maximum length."
+                        )
+                    stable_image_reference = normalize_complaint_image_reference(
+                        image_url,
+                        max_length=image_url_length,
+                    )
                     new_complaint = Complaint(
                         tracking_number=ticket_num,
                         citizen_id=citizen_user_id,
@@ -1824,7 +1834,7 @@ class WhatsAppService:
                         longitude=lng_val,
                         waste_type=waste_type,
                         description=description,
-                        image_url=image_url,
+                        image_url=stable_image_reference,
                         ai_status="Pending Review",
                         status="Pending",
                         assigned_driver_id=assigned_driver_id,

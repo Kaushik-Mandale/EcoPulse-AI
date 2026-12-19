@@ -318,7 +318,7 @@ class TestComplaintAssociationWithLinkedUser:
                     "phone": wa_phone,
                     "message": "",
                     "type": "image",
-                    "media_url": "https://example.com/waste_dump.jpg"
+                    "media_url": "r2:complaints/waste_dump.jpg"
                 }
             )
             assert res_photo.status_code == 200
@@ -575,7 +575,7 @@ class TestWhatsAppWebhookRegression:
             # Send photo
             res_photo = client.post(
                 "/api/whatsapp/simulate-incoming",
-                json={"phone": wa_phone, "message": "", "type": "image", "media_url": "https://example.com/waste_dhule.jpg"}
+                json={"phone": wa_phone, "message": "", "type": "image", "media_url": "r2:complaints/waste_dhule.jpg"}
             )
             assert res_photo.status_code == 200
             assert res_photo.json()["status"] == "awaiting_location"

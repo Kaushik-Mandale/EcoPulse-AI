@@ -202,7 +202,7 @@ def test_photo_and_location_complaint_flow():
             "phone": test_phone,
             "message": "",
             "type": "image",
-            "media_url": "https://example.com/overflow_bin.jpg"
+            "media_url": "r2:complaints/overflow_bin.jpg"
         }
     )
     assert res_photo.status_code == 200
@@ -1231,6 +1231,170 @@ def test_meta_webhook_image_to_location_real_pipeline(monkeypatch, mocked_r2_sto
             _cleanup_db.commit()
         finally:
             _cleanup_db.close()
+
+
+def test_meta_location_webhook_normalizes_presigned_pending_image_before_complaint(
+    monkeypatch, mocked_r2_storage
+):
+    import json
+    import uuid
+    from server.database.db import SessionLocal
+    from server.models.task import DriverTask
+    from server.models.whatsapp_session import (
+        WhatsAppCitizen as WhatsAppCitizenModel,
+        WhatsAppProcessedMessage,
+    )
+    from server.services import whatsapp_service as whatsapp_service_module
+
+    storage, mock_s3 = mocked_r2_storage
+    run_id = uuid.uuid4().hex[:12]
+    sender = f"91{int(run_id, 16) % 10**10:010d}"
+    message_id = f"wamid.legacy_r2_location_{run_id}"
+    object_key = f"complaints/wa_{run_id}.jpg"
+    stable_reference = f"r2:{object_key}"
+    presigned_url = (
+        f"{storage.endpoint_url}/{storage.bucket_name}/{object_key}"
+        "?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+        f"&X-Amz-Credential={'test-only-credential-' * 8}"
+        "&X-Amz-Expires=3600"
+        f"&X-Amz-Signature={'test-only-signature-' * 8}"
+    )
+    assert len(presigned_url) > Complaint.__table__.c.image_url.type.length
+
+    secret = "test-only-meta-webhook-secret"
+    monkeypatch.setattr(config, "META_APP_SECRET", secret)
+    monkeypatch.setattr(
+        whatsapp_service_module,
+        "normalize_presigned_r2_url",
+        lambda reference: reference,
+    )
+
+    model_image_urls = []
+    original_complaint_init = Complaint.__init__
+
+    def capture_complaint_image(self, *args, **kwargs):
+        if "image_url" in kwargs:
+            model_image_urls.append(kwargs["image_url"])
+        original_complaint_init(self, *args, **kwargs)
+
+    monkeypatch.setattr(Complaint, "__init__", capture_complaint_image)
+
+    db = SessionLocal()
+    citizen = WhatsAppCitizenModel(
+        phone_number=sender,
+        is_authorized=True,
+        conversation_state="AWAITING_LOCATION",
+        pending_complaint_data=json.dumps({
+            "image_url": presigned_url,
+            "waste_type": "Mixed Municipal Waste",
+        }),
+    )
+    db.add(citizen)
+    db.commit()
+    citizen_id = citizen.id
+    db.close()
+
+    outbound_messages = []
+    persisted_image_urls = []
+
+    def capture_confirmation(_to_phone, message, *_args, **_kwargs):
+        outbound_messages.append(message)
+        if "DHL-" in message:
+            verify_db = SessionLocal()
+            try:
+                complaint = verify_db.query(Complaint).filter(
+                    Complaint.whatsapp_citizen_id == citizen_id
+                ).one()
+                persisted_image_urls.append(complaint.image_url)
+            finally:
+                verify_db.close()
+        return {"status": "simulated"}
+
+    monkeypatch.setattr(
+        WhatsAppService,
+        "send_meta_whatsapp",
+        staticmethod(capture_confirmation),
+    )
+
+    payload = {
+        "object": "whatsapp_business_account",
+        "entry": [{
+            "id": "test-business-account",
+            "changes": [{
+                "value": {
+                    "messaging_product": "whatsapp",
+                    "metadata": {
+                        "display_phone_number": "15550234567",
+                        "phone_number_id": "test-phone-number",
+                    },
+                    "messages": [{
+                        "from": sender,
+                        "id": message_id,
+                        "timestamp": "1710000300",
+                        "type": "location",
+                        "location": {
+                            "latitude": 21.3487,
+                            "longitude": 74.8812,
+                        },
+                    }],
+                },
+                "field": "messages",
+            }],
+        }],
+    }
+    raw_body = json.dumps(payload).encode("utf-8")
+    response = client.post(
+        "/api/whatsapp/webhook",
+        content=raw_body,
+        headers={
+            "Content-Type": "application/json",
+            "X-Hub-Signature-256": _calc_sig(secret, raw_body),
+        },
+    )
+
+    try:
+        cleanup_db = SessionLocal()
+        assert response.status_code == 200
+        complaint = cleanup_db.query(Complaint).filter(
+            Complaint.whatsapp_citizen_id == citizen_id
+        ).one()
+        if complaint.image_url != stable_reference:
+            pytest.fail("Complaint persisted a presigned or non-stable image URL")
+        if persisted_image_urls != [stable_reference]:
+            pytest.fail("Ticket confirmation preceded stable image persistence")
+        assert len(complaint.image_url) <= Complaint.__table__.c.image_url.type.length
+        if len(model_image_urls) != 1:
+            pytest.fail("Expected exactly one Complaint model construction")
+        if model_image_urls[0] != stable_reference:
+            pytest.fail("A presigned URL reached the Complaint model")
+        assert "X-Amz-Signature" not in model_image_urls[0]
+        assert outbound_messages and complaint.tracking_number in outbound_messages[-1]
+        mock_s3.generate_presigned_url.assert_not_called()
+    finally:
+        cleanup_db = SessionLocal()
+        try:
+            complaint_ids = [
+                complaint_id
+                for (complaint_id,) in cleanup_db.query(Complaint.id).filter(
+                    Complaint.whatsapp_citizen_id == citizen_id
+                ).all()
+            ]
+            if complaint_ids:
+                cleanup_db.query(DriverTask).filter(
+                    DriverTask.complaint_id.in_(complaint_ids)
+                ).delete(synchronize_session=False)
+            cleanup_db.query(Complaint).filter(
+                Complaint.whatsapp_citizen_id == citizen_id
+            ).delete(synchronize_session=False)
+            cleanup_db.query(WhatsAppProcessedMessage).filter(
+                WhatsAppProcessedMessage.message_id == message_id
+            ).delete(synchronize_session=False)
+            cleanup_db.query(WhatsAppCitizenModel).filter(
+                WhatsAppCitizenModel.id == citizen_id
+            ).delete(synchronize_session=False)
+            cleanup_db.commit()
+        finally:
+            cleanup_db.close()
 
 
 def test_meta_media_token_never_logged_or_exposed(caplog, mocked_r2_storage):

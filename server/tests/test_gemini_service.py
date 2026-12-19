@@ -360,7 +360,7 @@ def test_active_workflows_bypass_gemini_entirely(db, auth_citizen, sent_messages
     auth_citizen.conversation_state = "AWAITING_LOCATION"
     auth_citizen.pending_complaint_data = json.dumps({
         "flow": "waste",
-        "image_url": "https://example.com/test.jpg",
+        "image_url": "r2:complaints/test.jpg",
         "waste_type": "Mixed Waste"
     })
     db.commit()
