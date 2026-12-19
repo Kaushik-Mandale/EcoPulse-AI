@@ -250,12 +250,17 @@ async def receive_meta_webhook(request: Request, db: Session = Depends(get_db)):
 
                 except Exception as exc:
                     db.rollback()
-                    safe_db_error = getattr(exc, "orig", str(exc))
+                    orig = getattr(exc, "orig", None)
+                    pgcode = getattr(orig, "pgcode", None)
+                    safe_db_error = (
+                        f"PostgreSQL error {pgcode}"
+                        if pgcode
+                        else f"{type(exc).__name__}"
+                    )
                     logger.error(
                         "[META WHATSAPP] Message processing failed (%s: %s).",
                         type(exc).__name__,
                         safe_db_error,
-                        exc_info=True,
                     )
                     if msg_id:
                         try:

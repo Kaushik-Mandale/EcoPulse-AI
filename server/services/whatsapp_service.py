@@ -1882,8 +1882,13 @@ class WhatsAppService:
                         raise RuntimeError(
                             f"Could not generate a unique WhatsApp tracking number after {_WA_MAX_RETRIES} attempts."
                         ) from exc
+                    orig = getattr(exc, "orig", None)
+                    pgcode = getattr(orig, "pgcode", None)
                     logger.error(
-                        "[WHATSAPP COMPLAINT] Failed to atomically persist complaint and task: %s", exc
+                        "[WHATSAPP COMPLAINT] Failed to atomically persist complaint and task "
+                        "(%s, PostgreSQL code %s).",
+                        type(exc).__name__,
+                        pgcode or "not-applicable",
                     )
                     raise
 

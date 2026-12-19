@@ -11,6 +11,7 @@ from server.services.media_storage import (
     UnsupportedMediaReferenceError,
     get_media_storage,
     normalize_complaint_image_reference,
+    normalize_presigned_r2_url,
     set_media_storage,
 )
 from server.utils.config import config
@@ -99,6 +100,38 @@ def test_r2_presigned_url_normalizes_to_stable_reference(r2_storage):
     assert reference == "r2:complaints/wa_photo.jpg"
     assert len(reference) <= 255
     assert "X-Amz-" not in reference
+    mock_s3.generate_presigned_url.assert_not_called()
+
+
+def test_unsigned_and_signed_r2_urls_normalize_to_same_stable_reference(r2_storage):
+    storage, mock_s3 = r2_storage
+    set_media_storage(storage)
+    object_key = "complaints/wa_photo.jpg"
+
+    unsigned_url = f"{storage.endpoint_url}/{storage.bucket_name}/{object_key}"
+    signed_url = (
+        unsigned_url
+        + "?X-Amz-Algorithm=AWS4-HMAC-SHA256"
+        "&X-Amz-Signature=test-only-signature"
+    )
+
+    assert normalize_presigned_r2_url(unsigned_url) == f"r2:{object_key}"
+    assert normalize_presigned_r2_url(signed_url) == f"r2:{object_key}"
+    mock_s3.generate_presigned_url.assert_not_called()
+
+
+def test_unconfigured_external_url_is_rejected_at_persistence_boundary(r2_storage):
+    storage, mock_s3 = r2_storage
+    set_media_storage(storage)
+
+    with pytest.raises(UnsupportedMediaReferenceError):
+        normalize_presigned_r2_url("https://example.com/complaints/photo.jpg")
+
+    with pytest.raises(UnsupportedMediaReferenceError):
+        normalize_complaint_image_reference(
+            "supabase:complaints/legacy.jpg",
+            max_length=255,
+        )
     mock_s3.generate_presigned_url.assert_not_called()
 
 

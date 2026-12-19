@@ -1818,6 +1818,13 @@ def test_scope_h_whatsapp_retry_exhaustion_raises(monkeypatch):
     db.query.return_value.filter.return_value.all.return_value = []
     db.query.return_value.filter.return_value.count.return_value = 0
 
+    sent_messages = []
+    monkeypatch.setattr(
+        whatsapp_service.WhatsAppService,
+        "send_meta_whatsapp",
+        staticmethod(lambda *args, **kwargs: sent_messages.append(args)),
+    )
+
     monkeypatch.setattr(whatsapp_service.WhatsAppService, 'get_or_create_citizen',
                         staticmethod(lambda db, phone: citizen))
     monkeypatch.setattr(whatsapp_service.WhatsAppService, 'find_matching_citizen_user',
@@ -1834,6 +1841,7 @@ def test_scope_h_whatsapp_retry_exhaustion_raises(monkeypatch):
     assert db.rollback.call_count == whatsapp_service._WA_MAX_RETRIES
     # EcoCoins must not have been permanently incremented
     assert citizen.eco_coins == 100, f'EcoCoins leaked: got {citizen.eco_coins}'
+    assert sent_messages == []
 
 
 # ---------------------------------------------------------------------------

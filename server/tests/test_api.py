@@ -27,7 +27,8 @@ def test_create_complaint():
         "type": "Plastic Waste",
         "ward": "Ward 12",
         "description": "Scattered plastic bottles near green bin",
-        "image_url": "https://example.com/waste.jpg"
+        # Complaint images must use the stable private-storage reference returned
+        # by the upload API. This test covers the image-less complaint path.
     }
     response = client.post("/api/complaints", json=payload)
     assert response.status_code == 201

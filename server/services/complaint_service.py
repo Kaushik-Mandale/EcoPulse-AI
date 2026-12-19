@@ -5,6 +5,7 @@ from server.services.media_storage import (
     MediaReferenceError,
     R2MediaStorage,
     get_media_storage,
+    normalize_complaint_image_reference,
 )
 from server.utils.security import get_jwt_secret
 from server.utils.config import config
@@ -349,6 +350,12 @@ class ComplaintService:
     def create_complaint(
         db: Session, payload: ComplaintCreate, user: Optional[User] = None
     ) -> ComplaintSubmissionResponse:
+        stable_image_reference = None
+        if payload.image_url:
+            stable_image_reference = normalize_complaint_image_reference(
+                payload.image_url,
+                max_length=Complaint.__table__.c.image_url.type.length or 255,
+            )
         ai_res = AIService.verify_waste_image(payload.image_url, payload.type)
         tracking_token = ComplaintService.generate_tracking_secret()
         tracking_secret_hash = ComplaintService.hash_tracking_secret(tracking_token)
@@ -367,7 +374,7 @@ class ComplaintService:
                     longitude=payload.longitude,
                     waste_type=payload.type,
                     description=payload.description,
-                    image_url=payload.image_url,
+                    image_url=stable_image_reference,
                     ai_status=ai_res["status"],
                     ai_confidence=ai_res["confidence"],
                     status="Pending",

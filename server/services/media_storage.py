@@ -5,7 +5,7 @@ import time
 import uuid
 from abc import ABC, abstractmethod
 from typing import Any, Optional
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 
 from server.utils.config import config
 
@@ -164,7 +164,6 @@ class R2MediaStorage(BaseMediaStorage):
         endpoint = urlsplit(self.endpoint_url)
         if (
             parsed.scheme.lower() != "https"
-            or parsed.netloc.casefold() != endpoint.netloc.casefold()
             or parsed.username is not None
             or parsed.password is not None
             or parsed.fragment
@@ -173,22 +172,44 @@ class R2MediaStorage(BaseMediaStorage):
                 "Media URL does not belong to the configured private R2 endpoint."
             )
 
+        host = parsed.netloc.casefold()
+        endpoint_host = endpoint.netloc.casefold()
+        account_host = (
+            f"{self.account_id}.r2.cloudflarestorage.com"
+            if self.account_id else ""
+        ).casefold()
+        virtual_host = (
+            f"{self.bucket_name}.{account_host}"
+            if self.bucket_name and account_host else ""
+        )
+        if host not in {endpoint_host, account_host, virtual_host}:
+            raise UnsupportedMediaReferenceError(
+                "Media URL does not belong to the configured private R2 endpoint."
+            )
+
         endpoint_path = endpoint.path.rstrip("/")
         path = parsed.path
-        if endpoint_path:
+        if host == virtual_host:
+            object_key = unquote(path.lstrip("/"))
+        elif endpoint_path:
             if not path.startswith(f"{endpoint_path}/"):
                 raise UnsupportedMediaReferenceError(
                     "Media URL does not match the configured R2 endpoint path."
                 )
             path = path[len(endpoint_path):]
-
-        bucket_prefix = f"/{self.bucket_name}/"
-        if not path.startswith(bucket_prefix):
-            raise UnsupportedMediaReferenceError(
-                "Media URL does not identify an object in the configured R2 bucket."
-            )
-
-        object_key = unquote(path[len(bucket_prefix):])
+            bucket_prefix = f"/{self.bucket_name}/"
+            if not path.startswith(bucket_prefix):
+                raise UnsupportedMediaReferenceError(
+                    "Media URL does not identify an object in the configured R2 bucket."
+                )
+            object_key = unquote(path[len(bucket_prefix):])
+        else:
+            bucket_prefix = f"/{self.bucket_name}/"
+            if not path.startswith(bucket_prefix):
+                raise UnsupportedMediaReferenceError(
+                    "Media URL does not identify an object in the configured R2 bucket."
+                )
+            object_key = unquote(path[len(bucket_prefix):])
         storage_ref = f"{self.REF_PREFIX}{object_key}"
         normalized_key = self._object_key(storage_ref)
         if self.prefix and not normalized_key.startswith(f"{self.prefix}/"):
@@ -348,19 +369,23 @@ def normalize_presigned_r2_url(reference: str) -> str:
 
     reference = reference.strip()
     if reference.startswith(R2MediaStorage.REF_PREFIX):
-        return reference
-
-    query_keys = {
-        key.casefold()
-        for key, _ in parse_qsl(urlsplit(reference).query, keep_blank_values=True)
-    }
-    if "x-amz-signature" not in query_keys:
+        storage = get_media_storage()
+        if not isinstance(storage, R2MediaStorage):
+            raise UnsupportedMediaReferenceError(
+                "Stable media references require the configured R2 storage provider."
+            )
+        storage._object_key(reference)
+        normalized_key = storage._object_key(reference)
+        if storage.prefix and not normalized_key.startswith(f"{storage.prefix}/"):
+            raise UnsupportedMediaReferenceError(
+                "Media reference does not identify an object in the complaint image prefix."
+            )
         return reference
 
     storage = get_media_storage()
     if not isinstance(storage, R2MediaStorage):
         raise UnsupportedMediaReferenceError(
-            "Signed media URLs can only be normalized by the configured R2 storage provider."
+            "Media URLs can only be normalized by the configured R2 storage provider."
         )
     return storage.normalize_storage_reference(reference)
 

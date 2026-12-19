@@ -598,7 +598,7 @@ def test_new_hashed_tracking_capability_authorizes_only_its_evidence(
     assert denied.status_code in {401, 403}
 
 
-def test_submission_returns_one_time_capability_and_only_hash_is_persisted():
+def test_submission_returns_one_time_capability_and_only_hash_is_persisted(mock_r2_storage):
     create = client.post("/api/complaints", json={
         "location": "Capability Test Location",
         "type": "Mixed Waste",
@@ -606,7 +606,7 @@ def test_submission_returns_one_time_capability_and_only_hash_is_persisted():
         "description": "Must not be in public status response",
         "latitude": 20.0,
         "longitude": 74.0,
-        "image_url": "https://private.example.test/photo.jpg",
+        "image_url": "r2:complaints/capability-test.jpg",
     })
     assert create.status_code == 201
     receipt = create.json()
@@ -619,6 +619,7 @@ def test_submission_returns_one_time_capability_and_only_hash_is_persisted():
         complaint = db.query(Complaint).filter(Complaint.tracking_number == receipt["id"]).one()
         assert complaint.tracking_secret == ComplaintService.hash_tracking_secret(token)
         assert token != complaint.tracking_secret
+        assert complaint.image_url == "r2:complaints/capability-test.jpg"
     finally:
         db.close()
 
