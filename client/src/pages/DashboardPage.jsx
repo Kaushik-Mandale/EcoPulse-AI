@@ -96,6 +96,21 @@ const DashboardPage = ({ initialTab = 'Dashboard' }) => {
     return () => { cancelled = true; };
   }, [recentComplaints]);
 
+  const retryComplaintImage = async (complaintId) => {
+    setComplaintImageUrls((currentUrls) => {
+      const nextUrls = { ...currentUrls };
+      delete nextUrls[complaintId];
+      return nextUrls;
+    });
+
+    try {
+      const url = await resolveComplaintImage(complaintId);
+      setComplaintImageUrls((currentUrls) => ({ ...currentUrls, [complaintId]: url }));
+    } catch {
+      setComplaintImageUrls((currentUrls) => ({ ...currentUrls, [complaintId]: '' }));
+    }
+  };
+
   const handleLogout = async () => {
     await logoutUser();
     navigate('/login');
@@ -969,14 +984,20 @@ const DashboardPage = ({ initialTab = 'Dashboard' }) => {
                 <p className="text-xs text-slate-600 font-semibold leading-relaxed mb-4">
                   {selectedComplaint.description || 'No additional details provided. Waste has been reported at the location specified.'}
                 </p>
+              </div>
+              <section aria-labelledby="citizen-complaint-photo-title">
+                <h4 id="citizen-complaint-photo-title" className="mb-2 text-sm font-bold text-slate-800">Complaint Photograph</h4>
                 <ComplaintImage
                   src={complaintImageUrls[selectedComplaint.id]}
                   hasImage={selectedComplaint.has_image}
                   loading={selectedComplaint.has_image && !Object.prototype.hasOwnProperty.call(complaintImageUrls, selectedComplaint.id)}
                   alt="Complaint evidence"
                   containerClassName="min-h-36 max-h-80 w-full border border-slate-200"
+                  onRetry={() => retryComplaintImage(selectedComplaint.id)}
+                  noImageMessage="No photograph attached"
+                  errorMessage="Unable to load photograph"
                 />
-              </div>
+              </section>
 
               {/* Timeline */}
               <div>
