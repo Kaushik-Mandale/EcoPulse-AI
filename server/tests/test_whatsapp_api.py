@@ -1051,8 +1051,8 @@ def test_meta_webhook_image_to_location_real_pipeline(monkeypatch, mocked_r2_sto
     from server.models.whatsapp_session import WhatsAppProcessedMessage as _WPM
     orig_secret = config.META_APP_SECRET
     orig_token = config.WHATSAPP_TOKEN
-    config.META_APP_SECRET = "webhook_real_pipeline_secret"
-    config.WHATSAPP_TOKEN = "webhook_real_pipeline_meta_token"
+    config.META_APP_SECRET = "dummy-meta-app-secret-for-tests"
+    config.WHATSAPP_TOKEN = "dummy-whatsapp-token-for-tests"
     outbound_messages = []
     monkeypatch.setattr(
         WhatsAppService,
@@ -2357,7 +2357,7 @@ def test_webhook_processing_failure_records_failed_status_with_error_detail():
     sender = "919720001122"
 
     orig_secret = config.META_APP_SECRET
-    config.META_APP_SECRET = "job1d_fail_secret"
+    config.META_APP_SECRET = "dummy-meta-webhook-secret"
 
     payload = _make_meta_payload(msg_id, sender, "test message")
     raw_bytes = json.dumps(payload).encode("utf-8")
@@ -2489,7 +2489,7 @@ def test_webhook_failure_after_handler_commit_does_not_duplicate_on_retry(monkey
     unique_household = f"SHP-PFAIL-{run_id}"
 
     orig_secret = config.META_APP_SECRET
-    config.META_APP_SECRET = "job1d_pfail_secret"
+    config.META_APP_SECRET = "dummy-meta-webhook-secret"
 
     db = SessionLocal()
     created_complaint_id = None
