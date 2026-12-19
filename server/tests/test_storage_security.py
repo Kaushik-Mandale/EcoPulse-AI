@@ -252,6 +252,33 @@ def test_citizen_accessing_own_complaint_image_allowed(mock_r2_storage, test_use
     assert data["expires_in"] == 900
 
 
+def test_authorized_image_resolution_generates_a_fresh_presigned_url_each_time(
+    mock_r2_storage, test_users_and_complaints
+):
+    mock_s3 = mock_r2_storage[1]
+    mock_s3.generate_presigned_url.side_effect = [
+        "https://mock-r2.example.test/presigned/first",
+        "https://mock-r2.example.test/presigned/second",
+    ]
+    citizen = test_users_and_complaints["citizen_a"]
+    complaint = test_users_and_complaints["comp_a"]
+
+    first = client.get(
+        f"/api/complaints/{complaint.tracking_number}/image-url",
+        headers=auth_headers(citizen),
+    )
+    second = client.get(
+        f"/api/complaints/{complaint.tracking_number}/image-url",
+        headers=auth_headers(citizen),
+    )
+
+    assert first.status_code == second.status_code == 200
+    assert first.json()["url"].endswith("/first")
+    assert second.json()["url"].endswith("/second")
+    assert first.json()["url"] != second.json()["url"]
+    assert mock_s3.generate_presigned_url.call_count == 2
+
+
 def test_r2_private_image_requires_authorization_and_uses_presigned_url(
     mock_r2_storage, test_users_and_complaints
 ):

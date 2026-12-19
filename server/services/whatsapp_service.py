@@ -18,7 +18,10 @@ from server.models.complaint import Complaint
 from server.models.task import DriverTask
 from server.models.user import User
 from server.models.event_report import EventReport
-from server.services.media_storage import get_media_storage
+from server.services.media_storage import (
+    get_media_storage,
+    normalize_presigned_r2_url,
+)
 from server.services.complaint_service import _is_tracking_number_collision
 
 logger = logging.getLogger(__name__)
@@ -1654,10 +1657,11 @@ class WhatsAppService:
                 return {"status": "awaiting_location", "reply": reply, "image_url": stored_ref}
 
             elif media_url:
+                stored_ref = normalize_presigned_r2_url(media_url)
                 citizen.conversation_state = "AWAITING_LOCATION"
                 citizen.pending_complaint_data = json.dumps({
                     "flow": "waste",
-                    "image_url": media_url,
+                    "image_url": stored_ref,
                     "waste_type": "Mixed Municipal Waste"
                 })
                 db.commit()
@@ -1667,7 +1671,7 @@ class WhatsAppService:
 
                 reply = strings["ask_location"]
                 WhatsAppService.send_meta_location_request(citizen.phone_number, reply)
-                return {"status": "awaiting_location", "reply": reply, "image_url": media_url}
+                return {"status": "awaiting_location", "reply": reply, "image_url": stored_ref}
 
             else:
                 reply = strings.get("image_error")
@@ -1750,6 +1754,8 @@ class WhatsAppService:
             pending_raw = citizen.pending_complaint_data
             pending = json.loads(pending_raw) if pending_raw else {}
             image_url = pending.get("image_url")
+            if image_url:
+                image_url = normalize_presigned_r2_url(image_url)
 
             if not image_url:
                 citizen.conversation_state = "AWAITING_PHOTO"
