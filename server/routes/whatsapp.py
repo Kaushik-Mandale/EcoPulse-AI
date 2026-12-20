@@ -244,12 +244,10 @@ async def receive_meta_webhook(request: Request, db: Session = Depends(get_db)):
 
                 except Exception as exc:
                     db.rollback()
-                    safe_db_error = getattr(exc, "orig", str(exc))
                     logger.error(
-                        "[META WHATSAPP] Message processing failed (%s: %s).",
+                        "[META WHATSAPP] Message processing failed (%s; database error type: %s).",
                         type(exc).__name__,
-                        safe_db_error,
-                        exc_info=True,
+                        type(getattr(exc, "orig", exc)).__name__,
                     )
                     if msg_id:
                         try:

@@ -1011,6 +1011,93 @@ def test_meta_webhook_image_to_location_real_pipeline(monkeypatch):
             _cleanup_db.close()
 
 
+def test_r2_legacy_presigned_image_is_normalized_before_whatsapp_complaint_insert(monkeypatch):
+    """Reproduces the production VARCHAR(255) failure at the webhook boundary."""
+    import json
+    import uuid
+    from unittest.mock import MagicMock
+    from server.models.complaint import Complaint
+    from server.models.whatsapp_session import WhatsAppCitizen, WhatsAppProcessedMessage
+    from server.services.media_storage import R2MediaStorage, set_media_storage
+
+    run_id = uuid.uuid4().hex[:12]
+    sender = f"91{int(run_id, 16) % 10**10:010d}"
+    message_id = f"wamid.r2_location_{run_id}"
+    object_key = f"complaints/wa_1797712962_ed224ac9_{run_id}.jpg"
+    presigned_url = (
+        "https://testaccount.r2.cloudflarestorage.com/ecopulse-test-bucket/" + object_key
+        + "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=" + ("credential" * 20)
+        + "&X-Amz-Signature=" + ("b" * 64)
+    )
+    assert len(presigned_url) > 255
+    mock_s3 = MagicMock()
+    storage = R2MediaStorage(
+        account_id="testaccount", endpoint_url="https://testaccount.r2.cloudflarestorage.com",
+        bucket_name="ecopulse-test-bucket",
+        access_key_id="test-key", secret_access_key="test-secret", s3_client=mock_s3,
+    )
+    set_media_storage(storage)
+    monkeypatch.setattr(config, "META_APP_SECRET", "r2-regression-test-secret")
+    outbound = []
+    monkeypatch.setattr(
+        WhatsAppService, "send_meta_whatsapp",
+        lambda phone, message, *args, **kwargs: outbound.append(message) or {"status": "simulated"},
+    )
+    db = SessionLocal()
+    complaint_id = None
+    try:
+        citizen = WhatsAppCitizen(
+            phone_number=sender, full_name="R2 Regression Citizen", is_authorized=True,
+            conversation_state="AWAITING_LOCATION",
+            pending_complaint_data=json.dumps({"flow": "waste", "image_url": presigned_url, "waste_type": "Mixed Municipal Waste"}),
+        )
+        db.add(citizen)
+        db.commit()
+        db.refresh(citizen)
+
+        payload = {"object": "whatsapp_business_account", "entry": [{"changes": [{"value": {
+            "messages": [{"from": sender, "id": message_id, "type": "location",
+                          "location": {"latitude": 21.3487, "longitude": 74.8812}}]
+        }, "field": "messages"}]}]}
+        raw_body = json.dumps(payload).encode("utf-8")
+        response = client.post(
+            "/api/whatsapp/webhook", content=raw_body,
+            headers={"Content-Type": "application/json", "X-Hub-Signature-256": _calc_sig(config.META_APP_SECRET, raw_body)},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "processed"
+
+        complaint = db.query(Complaint).filter(Complaint.whatsapp_citizen_id == citizen.id).one()
+        complaint_id = complaint.id
+        assert complaint.image_url == f"r2:{object_key}"
+        assert len(complaint.image_url) <= 255
+        assert "X-Amz-" not in complaint.image_url
+        assert complaint.tracking_number
+        assert complaint.tracking_number in outbound[-1]
+        assert db.query(WhatsAppProcessedMessage).filter(
+            WhatsAppProcessedMessage.message_id == message_id,
+            WhatsAppProcessedMessage.complaint_id == complaint.id,
+        ).count() == 1
+
+        # The idempotency record prevents a second INSERT for webhook replay.
+        duplicate = client.post(
+            "/api/whatsapp/webhook", content=raw_body,
+            headers={"Content-Type": "application/json", "X-Hub-Signature-256": _calc_sig(config.META_APP_SECRET, raw_body)},
+        )
+        assert duplicate.status_code == 200
+        assert db.query(Complaint).filter(Complaint.whatsapp_citizen_id == citizen.id).count() == 1
+    finally:
+        if complaint_id:
+            from server.models.task import DriverTask
+            db.query(DriverTask).filter(DriverTask.complaint_id == complaint_id).delete(synchronize_session=False)
+            db.query(Complaint).filter(Complaint.id == complaint_id).delete(synchronize_session=False)
+        db.query(WhatsAppProcessedMessage).filter(WhatsAppProcessedMessage.message_id == message_id).delete(synchronize_session=False)
+        db.query(WhatsAppCitizen).filter(WhatsAppCitizen.phone_number == sender).delete(synchronize_session=False)
+        db.commit()
+        db.close()
+        set_media_storage(None)
+
+
 def test_meta_media_token_never_logged_or_exposed(caplog):
     # N. No WhatsApp token appears in logs/errors/responses
     orig_token = config.WHATSAPP_TOKEN

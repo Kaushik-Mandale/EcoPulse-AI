@@ -24,7 +24,7 @@ from server.models.user import User
 from server.models.complaint import Complaint
 from server.models.task import DriverTask
 from server.utils.security import create_access_token, hash_password
-from server.services.media_storage import SupabaseMediaStorage, set_media_storage, LocalMediaStorage
+from server.services.media_storage import R2MediaStorage, SupabaseMediaStorage, set_media_storage, LocalMediaStorage
 from server.services.complaint_service import ComplaintService
 
 client = TestClient(app)
@@ -235,6 +235,44 @@ def test_citizen_accessing_other_citizen_image_forbidden(mock_supabase_storage, 
     )
     assert response.status_code == 403
     assert "Access forbidden: You do not have permission" in response.json()["detail"]
+
+
+def test_r2_presigned_url_is_created_only_after_complaint_access_is_authorized(test_users_and_complaints):
+    citizen_a = test_users_and_complaints["citizen_a"]
+    citizen_b = test_users_and_complaints["citizen_b"]
+    complaint = test_users_and_complaints["comp_a"]
+    complaint.image_url = "r2:complaints/wa_secure_test.jpg"
+    db = SessionLocal()
+    mock_s3 = MagicMock()
+    mock_s3.generate_presigned_url.return_value = "https://signed.example.test/object?X-Amz-Signature=mock"
+    storage = R2MediaStorage(
+        account_id="testaccount", endpoint_url="https://testaccount.r2.cloudflarestorage.com",
+        bucket_name="ecopulse-test-bucket", access_key_id="test-key",
+        secret_access_key="test-secret", s3_client=mock_s3,
+    )
+    set_media_storage(storage)
+    try:
+        db.merge(complaint)
+        db.commit()
+        denied = client.get(
+            f"/api/complaints/{complaint.tracking_number}/image-url",
+            headers=auth_headers(citizen_b),
+        )
+        assert denied.status_code == 403
+        mock_s3.generate_presigned_url.assert_not_called()
+
+        allowed = client.get(
+            f"/api/complaints/{complaint.tracking_number}/image-url",
+            headers=auth_headers(citizen_a),
+        )
+        assert allowed.status_code == 200
+        assert allowed.json()["url"] == "https://signed.example.test/object?X-Amz-Signature=mock"
+        assert allowed.json()["storage_type"] == "r2"
+        assert allowed.json()["expires_in"] == 3600
+        mock_s3.generate_presigned_url.assert_called_once()
+    finally:
+        db.close()
+        set_media_storage(None)
 
 
 def test_driver_accessing_unassigned_complaint_forbidden(mock_supabase_storage, test_users_and_complaints):

@@ -1115,6 +1115,19 @@ class WhatsAppService:
                 return {"status": "awaiting_location", "reply": reply, "image_url": stored_ref}
 
             elif media_url:
+                storage = get_media_storage()
+                normalize_image_ref = getattr(storage, "normalize_storage_reference", None)
+                if normalize_image_ref:
+                    try:
+                        media_url = normalize_image_ref(media_url)
+                    except ValueError:
+                        logger.warning("[WHATSAPP MEDIA] Rejected an unsupported image reference before complaint registration.")
+                        reply = strings.get("image_error")
+                        citizen.conversation_state = "AWAITING_PHOTO"
+                        citizen.pending_complaint_data = None
+                        db.commit()
+                        WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                        return {"status": "media_error", "reply": reply}
                 citizen.conversation_state = "AWAITING_LOCATION"
                 citizen.pending_complaint_data = json.dumps({
                     "image_url": media_url,
@@ -1194,6 +1207,23 @@ class WhatsAppService:
                 reply = strings["ask_photo"]
                 WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
                 return {"status": "awaiting_photo", "reply": reply}
+
+            # Normalize at the persistence boundary as well as at upload time.
+            # This also safely recovers old pending WhatsApp flows that contain
+            # a long R2 presigned URL from a previous deployment.
+            storage = get_media_storage()
+            normalize_image_ref = getattr(storage, "normalize_storage_reference", None)
+            if normalize_image_ref:
+                try:
+                    image_url = normalize_image_ref(image_url)
+                except ValueError:
+                    logger.warning("[WHATSAPP COMPLAINT] Image reference rejected before persistence; requesting a new upload.")
+                    citizen.conversation_state = "AWAITING_PHOTO"
+                    citizen.pending_complaint_data = None
+                    db.commit()
+                    reply = strings.get("image_error")
+                    WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                    return {"status": "media_error", "reply": reply}
 
             waste_type = pending.get("waste_type", "Garbage Overflow")
 
@@ -1309,7 +1339,8 @@ class WhatsAppService:
                             f"Could not generate a unique WhatsApp tracking number after {_WA_MAX_RETRIES} attempts."
                         ) from exc
                     logger.error(
-                        "[WHATSAPP COMPLAINT] Failed to atomically persist complaint and task: %s", exc
+                        "[WHATSAPP COMPLAINT] Failed to atomically persist complaint and task (%s).",
+                        type(exc).__name__,
                     )
                     raise
 

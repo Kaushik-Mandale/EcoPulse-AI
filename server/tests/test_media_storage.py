@@ -143,6 +143,7 @@ class TestR2StorageOperations:
     def r2_storage(self, mock_s3):
         return R2MediaStorage(
             account_id="testaccount",
+            endpoint_url="https://testaccount.r2.cloudflarestorage.com",
             bucket_name="ecopulse-test-bucket",
             access_key_id="mock_key",
             secret_access_key="mock_secret",
@@ -153,7 +154,7 @@ class TestR2StorageOperations:
         content = b"fake_image_bytes"
         mock_s3.generate_presigned_url.return_value = "https://mock-presigned-url.com/complaint.jpg"
 
-        url = r2_storage.save_image(
+        ref = r2_storage.save_image(
             content=content,
             extension=".jpg",
             mime_type="image/jpeg",
@@ -169,25 +170,28 @@ class TestR2StorageOperations:
         assert call_kwargs["Key"].startswith("complaints/wa_")
         assert call_kwargs["Key"].endswith(".jpg")
 
-        # Verify presigned URL returned by default (private bucket)
-        assert url == "https://mock-presigned-url.com/complaint.jpg"
+        # Upload returns a stable key; presigning happens only at retrieval.
+        assert ref.startswith("r2:complaints/wa_")
+        assert len(ref) <= 255
+        assert not mock_s3.generate_presigned_url.called
 
     def test_r2_save_image_with_public_cdn_url(self, mock_s3):
         storage = R2MediaStorage(
             account_id="testaccount",
+            endpoint_url="https://testaccount.r2.cloudflarestorage.com",
             bucket_name="ecopulse-test-bucket",
             access_key_id="mock_key",
             secret_access_key="mock_secret",
             public_url="https://media.ecopulse.ai",
             s3_client=mock_s3
         )
-        url = storage.save_image(
+        ref = storage.save_image(
             content=b"bytes",
             extension=".png",
             mime_type="image/png"
         )
-        assert url.startswith("https://media.ecopulse.ai/complaints/img_")
-        assert url.endswith(".png")
+        assert ref.startswith("r2:complaints/img_")
+        assert ref.endswith(".png")
         assert not mock_s3.generate_presigned_url.called
 
     def test_r2_rejects_unsupported_extensions(self, r2_storage):
@@ -219,6 +223,24 @@ class TestR2StorageOperations:
         # Relative key should generate presigned URL
         signed = r2_storage.get_url("complaints/img_123.jpg")
         assert signed == "https://signed.example.com/item"
+        signed_ref = r2_storage.get_url("r2:complaints/img_123.jpg")
+        assert signed_ref == "https://signed.example.com/item"
+        assert mock_s3.generate_presigned_url.call_args.kwargs["Params"]["Key"] == "complaints/img_123.jpg"
+
+    def test_r2_normalizes_long_legacy_presigned_url_to_stable_reference(self, r2_storage):
+        key = "complaints/wa_1797712962_ed224ac9_bae7c17b97d2.jpg"
+        presigned = (
+            "https://testaccount.r2.cloudflarestorage.com/ecopulse-test-bucket/" + key
+            + "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=" + ("credential" * 20)
+            + "&X-Amz-Signature=" + ("a" * 64)
+        )
+        assert len(presigned) > 255
+        assert r2_storage.normalize_storage_reference(presigned) == f"r2:{key}"
+
+    def test_r2_rejects_foreign_media_url_for_persistence(self, r2_storage):
+        from server.services.media_storage import MediaReferenceError
+        with pytest.raises(MediaReferenceError):
+            r2_storage.normalize_storage_reference("https://example.invalid/image.jpg")
 
 
 # ---------------------------------------------------------------------------
@@ -245,9 +267,10 @@ class TestUploadRouteR2Integration:
         )
         assert response.status_code == 200, response.text
         data = response.json()
-        assert data["url"] == "https://r2.example.com/complaints/img_test.jpg"
+        assert data["url"].startswith("r2:complaints/img_")
         assert data["filename"].endswith(".jpg")
         assert mock_s3.put_object.called
+        assert not mock_s3.generate_presigned_url.called
 
 
 # ---------------------------------------------------------------------------
