@@ -231,12 +231,17 @@ class ComplaintService:
         storage = get_media_storage()
         resolved_url = storage.get_url(raw_ref)
         is_supabase = raw_ref.startswith("supabase:")
+        is_r2 = raw_ref.startswith("r2:")
         is_local = raw_ref.startswith("/uploads")
-        ttl = getattr(config, "SUPABASE_SIGNED_URL_TTL_SECONDS", 900) if is_supabase else None
+        ttl = (
+            getattr(config, "SUPABASE_SIGNED_URL_TTL_SECONDS", 900)
+            if is_supabase
+            else (3600 if is_r2 else None)
+        )
         return {
             "url": resolved_url,
             "complaint_id": complaint.tracking_number,
-            "storage_type": "supabase" if is_supabase else ("local" if is_local else "external"),
+            "storage_type": "supabase" if is_supabase else ("r2" if is_r2 else ("local" if is_local else "external")),
             "expires_in": ttl
         }
 
