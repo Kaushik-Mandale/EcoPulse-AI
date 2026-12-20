@@ -1,4 +1,5 @@
 import api, { BACKEND_BASE_URL } from './api';
+import { normalizeCitizenComplaint } from './normalizeCitizenComplaint';
 
 /**
  * Fetch the authenticated citizen's complaints from the backend.
@@ -7,7 +8,8 @@ import api, { BACKEND_BASE_URL } from './api';
  */
 export const fetchMyComplaints = async () => {
   const response = await api.get('/complaints/my');
-  return response.data;
+  const rows = Array.isArray(response.data) ? response.data : [];
+  return rows.map(normalizeCitizenComplaint);
 };
 
 /**
