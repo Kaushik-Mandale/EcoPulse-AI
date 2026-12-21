@@ -2743,3 +2743,114 @@ def test_meta_webhook_location_with_name_and_address_persists_coordinates():
         db.commit()
         db.close()
 
+def test_idle_location_does_not_prompt_for_photo_or_change_state(monkeypatch):
+    """An unsolicited location pin while IDLE must not trigger an ask_photo prompt or state transition."""
+    import uuid
+    from server.models.complaint import Complaint
+    from server.models.whatsapp_session import WhatsAppCitizen
+
+    run_id = uuid.uuid4().hex[:10]
+    phone = f"91{int(run_id, 16) % 10**10:010d}"
+    sent_messages = []
+
+    monkeypatch.setattr(
+        WhatsAppService,
+        "send_meta_whatsapp",
+        staticmethod(lambda to_phone, message_text, buttons=None, interactive=None: (
+            sent_messages.append(message_text) or {"status": "simulated"}
+        )),
+    )
+
+    db = SessionLocal()
+    citizen = WhatsAppCitizen(
+        phone_number=phone,
+        full_name="Idle Location Regression Citizen",
+        is_authorized=True,
+        preferred_language="en",
+        conversation_state="IDLE",
+        pending_complaint_data=None,
+    )
+    db.add(citizen)
+    db.commit()
+    db.refresh(citizen)
+
+    try:
+        result = WhatsAppService.handle_incoming_message(
+            db=db,
+            sender_phone=phone,
+            message_type="location",
+            latitude=20.9042,
+            longitude=74.7749,
+        )
+        db.refresh(citizen)
+
+        assert result["status"] == "unexpected_location"
+        assert "No active location request" in result["reply"]
+        assert "photo" not in result["reply"].lower()
+        assert "फोटो" not in result["reply"]
+        assert citizen.conversation_state == "IDLE"
+        assert citizen.pending_complaint_data is None
+        assert db.query(Complaint).filter(Complaint.whatsapp_citizen_id == citizen.id).count() == 0
+        assert len(sent_messages) == 1
+        assert "No active location request" in sent_messages[0]
+        assert "photo" not in sent_messages[0].lower()
+    finally:
+        db.query(Complaint).filter(Complaint.whatsapp_citizen_id == citizen.id).delete(synchronize_session=False)
+        db.query(WhatsAppCitizen).filter(WhatsAppCitizen.id == citizen.id).delete(synchronize_session=False)
+        db.commit()
+        db.close()
+
+
+def test_idle_manual_address_does_not_prompt_for_photo_or_change_state(monkeypatch):
+    """An unsolicited manual address while IDLE must not trigger an ask_photo prompt or state transition."""
+    import uuid
+    from server.models.complaint import Complaint
+    from server.models.whatsapp_session import WhatsAppCitizen
+
+    run_id = uuid.uuid4().hex[:10]
+    phone = f"91{int(run_id, 16) % 10**10:010d}"
+    sent_messages = []
+
+    monkeypatch.setattr(
+        WhatsAppService,
+        "send_meta_whatsapp",
+        staticmethod(lambda to_phone, message_text, buttons=None, interactive=None: (
+            sent_messages.append(message_text) or {"status": "simulated"}
+        )),
+    )
+
+    db = SessionLocal()
+    citizen = WhatsAppCitizen(
+        phone_number=phone,
+        full_name="Idle Address Regression Citizen",
+        is_authorized=True,
+        preferred_language="mr",
+        conversation_state="IDLE",
+        pending_complaint_data=None,
+    )
+    db.add(citizen)
+    db.commit()
+    db.refresh(citizen)
+
+    try:
+        result = WhatsAppService.handle_incoming_message(
+            db=db,
+            sender_phone=phone,
+            message_type="text",
+            text_body="Address: Station Road, Dhule",
+        )
+        db.refresh(citizen)
+
+        assert result["status"] == "menu_presented"
+        assert "photo" not in result["reply"].lower()
+        assert "फोटो" not in result["reply"]
+        assert citizen.conversation_state == "IDLE"
+        assert citizen.pending_complaint_data is None
+        assert db.query(Complaint).filter(Complaint.whatsapp_citizen_id == citizen.id).count() == 0
+        assert len(sent_messages) == 1
+        assert "फोटो" not in sent_messages[0]
+    finally:
+        db.query(Complaint).filter(Complaint.whatsapp_citizen_id == citizen.id).delete(synchronize_session=False)
+        db.query(WhatsAppCitizen).filter(WhatsAppCitizen.id == citizen.id).delete(synchronize_session=False)
+        db.commit()
+        db.close()
