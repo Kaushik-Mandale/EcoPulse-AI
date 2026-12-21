@@ -1620,20 +1620,15 @@ class WhatsAppService:
                             "recovered": True
                         }
 
+            # If citizen is NOT awaiting waste location, do not process as waste complaint.
+            # Never prompt for a photo or mutate state from this branch.
             if citizen.conversation_state != "AWAITING_LOCATION":
-                pending_raw = citizen.pending_complaint_data
-                pending = json.loads(pending_raw) if pending_raw else {}
-                image_url = pending.get("image_url")
-                if not image_url:
-                    citizen.conversation_state = "AWAITING_PHOTO"
-                    db.commit()
-                    reply = strings["ask_photo"]
-                    WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
-                    return {"status": "awaiting_photo", "reply": reply}
-                else:
-                    reply = "📍 सध्या कोणतेही लोकेशन अपेक्षित नाही. / No active location request.\n\n" + strings["menu_options"]
-                    WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
-                    return {"status": "unexpected_location", "reply": reply}
+                reply = (
+                    "📍 सध्या कोणतेही लोकेशन अपेक्षित नाही. / No active location request.\n\n"
+                    + strings["menu_options"]
+                )
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                return {"status": "unexpected_location", "reply": reply}
 
             lat_val = None
             lng_val = None
