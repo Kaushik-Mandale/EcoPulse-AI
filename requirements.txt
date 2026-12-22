@@ -12,3 +12,5 @@ httpx
 pytest
 boto3
 supabase
+Pillow
+ImageHash

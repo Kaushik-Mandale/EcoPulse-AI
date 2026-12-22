@@ -20,6 +20,7 @@ from server.models.user import User
 from server.models.event_report import EventReport
 from server.services.media_storage import get_media_storage
 from server.services.complaint_service import _is_tracking_number_collision
+from server.services.duplicate_image_service import compute_image_hashes, find_duplicate_complaint
 
 logger = logging.getLogger(__name__)
 
@@ -1291,7 +1292,7 @@ class WhatsAppService:
                 content = bin_res.content
 
             detected_mime, ext = validate_image_content(content, declared_mime_type=declared_mime)
-            calc_sha256 = hashlib.sha256(content).hexdigest()
+            calc_sha256, calc_phash = compute_image_hashes(content)
 
             storage = get_media_storage()
             storage_ref = storage.save_image(
@@ -1307,6 +1308,7 @@ class WhatsAppService:
                 "storage_ref": storage_ref,
                 "mime_type": detected_mime,
                 "sha256": calc_sha256,
+                "phash": calc_phash,
                 "file_size": len(content),
                 "media_id": media_id
             }
@@ -1913,10 +1915,35 @@ class WhatsAppService:
 
                 _state_before = citizen.conversation_state
                 _pending_before = citizen.pending_complaint_data
+                gc_sha256 = pending.get("sha256")
+                gc_phash = pending.get("phash")
+
                 ticket_num = None
                 for _attempt in range(_WA_MAX_RETRIES):
                     ticket_num = _generate_whatsapp_tracking_id(citizen.ward or "0")
                     try:
+                        # Reacquire advisory lock and rerun lookup inside each transaction attempt.
+                        gc_dup = find_duplicate_complaint(
+                            db,
+                            image_sha256=gc_sha256,
+                            image_phash=gc_phash,
+                            latitude=lat_val,
+                            longitude=lng_val,
+                            location_address=location_addr,
+                            category=waste_type_val,
+                        )
+                        gc_dup_of = (
+                            gc_dup.matched_complaint.id
+                            if gc_dup.action == "link" and gc_dup.matched_complaint is not None
+                            else None
+                        )
+                        gc_match_type = gc_dup.match_type
+                        gc_review_status = (
+                            "linked_duplicate"
+                            if gc_dup.action == "link"
+                            else ("needs_review" if gc_dup.action == "review" else None)
+                        )
+
                         new_complaint = Complaint(
                             tracking_number=ticket_num,
                             citizen_id=citizen.user_id,
@@ -1927,7 +1954,12 @@ class WhatsAppService:
                             longitude=lng_val,
                             waste_type=waste_type_val,
                             description=full_description,
-                            image_url=None,
+                            image_url=pending.get("image_url"),
+                            image_sha256=gc_sha256,
+                            image_phash=gc_phash,
+                            duplicate_of_complaint_id=gc_dup_of,
+                            duplicate_match_type=gc_match_type,
+                            duplicate_review_status=gc_review_status,
                             ai_status="Pending Review",
                             ai_confidence=0.0,
                             status="Pending",
@@ -2269,6 +2301,7 @@ class WhatsAppService:
                     "media_id": media_id,
                     "mime_type": media_res.get("mime_type"),
                     "sha256": media_res.get("sha256"),
+                    "phash": media_res.get("phash"),
                     "file_size": media_res.get("file_size"),
                     "waste_type": "Mixed Municipal Waste"
                 })
@@ -2449,9 +2482,48 @@ class WhatsAppService:
             _coins_before = citizen.eco_coins
             _state_before = citizen.conversation_state
             _pending_before = citizen.pending_complaint_data
+            _base_driver_display = driver_display
+            img_sha256 = pending.get("sha256")
+            img_phash = pending.get("phash")
+
             for _attempt in range(_WA_MAX_RETRIES):
                 ticket_num = _generate_whatsapp_tracking_id(citizen.ward or "0")
+                driver_display = _base_driver_display
                 try:
+                    # Reacquire advisory lock and rerun lookup inside each transaction attempt
+                    # so rollback/retry never reuses stale or expired ORM objects.
+                    dup_result = find_duplicate_complaint(
+                        db,
+                        image_sha256=img_sha256,
+                        image_phash=img_phash,
+                        latitude=lat_val,
+                        longitude=lng_val,
+                        location_address=resolved_location_address,
+                        category=waste_type,
+                    )
+                    is_linked_duplicate = (
+                        dup_result.action == "link" and dup_result.matched_complaint is not None
+                    )
+                    dup_of_id = dup_result.matched_complaint.id if is_linked_duplicate else None
+                    dup_match_type = dup_result.match_type
+                    dup_review_status = (
+                        "linked_duplicate"
+                        if is_linked_duplicate
+                        else ("needs_review" if dup_result.action == "review" else None)
+                    )
+                    effective_driver_id = (
+                        dup_result.matched_complaint.assigned_driver_id
+                        if is_linked_duplicate and dup_result.matched_complaint.assigned_driver_id
+                        else assigned_driver_id
+                    )
+                    effective_driver_name = (
+                        dup_result.matched_complaint.assigned_driver_name
+                        if is_linked_duplicate and dup_result.matched_complaint.assigned_driver_name
+                        else assigned_driver_name
+                    )
+                    if is_linked_duplicate and effective_driver_name:
+                        driver_display = effective_driver_name
+
                     household_tag = f" {citizen.household_id}" if citizen.household_id else ""
                     description = f"Reported via WhatsApp by linked citizen{household_tag} (EcoPulse AI — Dhule)."
                     new_complaint = Complaint(
@@ -2465,23 +2537,29 @@ class WhatsAppService:
                         waste_type=waste_type,
                         description=description,
                         image_url=image_url,
+                        image_sha256=img_sha256,
+                        image_phash=img_phash,
+                        duplicate_of_complaint_id=dup_of_id,
+                        duplicate_match_type=dup_match_type,
+                        duplicate_review_status=dup_review_status,
                         ai_status="Verified",
                         ai_confidence=0.96,
                         status="Pending",
-                        assigned_driver_id=assigned_driver_id,
-                        assigned_driver_name=assigned_driver_name
+                        assigned_driver_id=effective_driver_id,
+                        assigned_driver_name=effective_driver_name
                     )
                     db.add(new_complaint)
                     db.flush()
 
-                    new_task = DriverTask(
-                        driver_id=assigned_driver_id,
-                        complaint_id=new_complaint.id,
-                        location_name=new_complaint.location_address,
-                        status="Pending",
-                        route_order=1
-                    )
-                    db.add(new_task)
+                    if not is_linked_duplicate:
+                        new_task = DriverTask(
+                            driver_id=effective_driver_id,
+                            complaint_id=new_complaint.id,
+                            location_name=new_complaint.location_address,
+                            status="Pending",
+                            route_order=1
+                        )
+                        db.add(new_task)
 
                     citizen.eco_coins = _coins_before + 20
                     if citizen_user:
