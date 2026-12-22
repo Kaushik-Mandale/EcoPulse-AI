@@ -161,6 +161,21 @@ def test_other_full_menu_handlers_remain_operational(db, citizen, sent_messages)
 # General Complaint Tests
 # ---------------------------------------------------------------------------
 
+def test_category_list_rows_do_not_repeat_identical_title_and_description(db, citizen, sent_messages):
+    for lang in ("en", "mr"):
+        citizen.preferred_language = lang
+        db.commit()
+        payload = WhatsAppService.build_general_complaint_categories_interactive(lang=lang)
+        rows = payload["action"]["sections"][0]["rows"]
+        assert len(rows) == 5
+        for row in rows:
+            desc = row.get("description")
+            if desc is not None:
+                assert desc.strip().lower() != row["title"].strip().lower()
+            if lang == "en":
+                assert "description" not in row
+
+
 @pytest.mark.parametrize(
     ("choice", "expected_id", "expected_label"),
     [
@@ -178,6 +193,7 @@ def test_other_full_menu_handlers_remain_operational(db, citizen, sent_messages)
 )
 def test_all_five_categories_work_by_id_and_number(db, citizen, sent_messages, choice, expected_id, expected_label):
     WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="2")
+    sent_messages.clear()
     res = WhatsAppService.handle_incoming_message(
         db=db,
         sender_phone=citizen.phone_number,
@@ -185,17 +201,27 @@ def test_all_five_categories_work_by_id_and_number(db, citizen, sent_messages, c
         text_body=choice,
     )
     db.refresh(citizen)
-    assert res["status"] == "awaiting_general_complaint_description"
+    assert len(sent_messages) == 1
+    assert db.query(Complaint).filter(Complaint.whatsapp_citizen_id == citizen.id).count() == 0
     assert res["category_id"] == expected_id
     assert res["category"] == expected_label
-    assert citizen.conversation_state == "GENERAL_COMPLAINT_DESCRIPTION"
+    pending = json.loads(citizen.pending_complaint_data)
+    assert pending["category_id"] == expected_id
+    assert pending["category_label"] == expected_label
+
     if expected_id == "OTHER":
+        assert res["status"] == "awaiting_general_complaint_description"
+        assert citizen.conversation_state == "GENERAL_COMPLAINT_DESCRIPTION"
         assert "own words" in res["reply"].lower()
+    else:
+        assert res["status"] == "awaiting_general_complaint_location"
+        assert citizen.conversation_state == "GENERAL_COMPLAINT_LOCATION"
+        assert pending["description"]
 
 
 def test_empty_and_overlong_description_rejected_and_image_does_not_start_waste(db, citizen, sent_messages):
     WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="2")
-    WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="3")
+    WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="5")
 
     # Empty description
     res_empty = WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="   ")
@@ -233,17 +259,14 @@ def test_general_complaint_full_flow_with_whatsapp_location_no_photo_no_driver_t
     r1 = WhatsAppService.handle_incoming_message(db, citizen.phone_number, "interactive", text_body="GENERAL_COMPLAINT")
     assert r1["status"] == "awaiting_general_complaint_category"
 
-    # 2. Category
+    # 2. Category 2 skips description and requests location immediately
+    sent_messages.clear()
     r2 = WhatsAppService.handle_incoming_message(db, citizen.phone_number, "interactive", text_body="GC_CAT_STREET_LIGHT")
-    assert r2["status"] == "awaiting_general_complaint_description"
+    assert r2["status"] == "awaiting_general_complaint_location"
+    assert len(sent_messages) == 1
+    assert db.query(Complaint).filter(Complaint.whatsapp_citizen_id == citizen.id).count() == 0
 
-    # 3. Description
-    r3 = WhatsAppService.handle_incoming_message(
-        db, citizen.phone_number, "text", text_body="Street light pole #14 is not working for 3 days."
-    )
-    assert r3["status"] == "awaiting_general_complaint_location"
-
-    # 4. WhatsApp Location
+    # 3. WhatsApp Location
     r4 = WhatsAppService.handle_incoming_message(
         db,
         citizen.phone_number,
@@ -255,12 +278,12 @@ def test_general_complaint_full_flow_with_whatsapp_location_no_photo_no_driver_t
     )
     assert r4["status"] == "awaiting_general_complaint_confirmation"
     assert "Street light issue" in r4["reply"]
-    assert "Street light pole #14 is not working for 3 days." in r4["reply"]
+    assert "Street light issue reported at the location." in r4["reply"]
     assert "Agra Road" in r4["reply"]
     # No complaint created before explicit confirmation
     assert db.query(Complaint).filter(Complaint.whatsapp_citizen_id == citizen.id).count() == 0
 
-    # 5. Confirm with idempotent message_id
+    # 4. Confirm with idempotent message_id
     msg_id = f"wamid.gc_confirm_{uuid.uuid4().hex}"
     db.add(WhatsAppProcessedMessage(message_id=msg_id, phone_number=citizen.phone_number, message_type="interactive", status="PROCESSING"))
     db.commit()
@@ -286,7 +309,7 @@ def test_general_complaint_full_flow_with_whatsapp_location_no_photo_no_driver_t
     assert comp.tracking_number == r5["ticket"]
     assert comp.waste_type == "General: Street light issue"
     assert "[STREET_LIGHT]" in comp.description
-    assert "Street light pole #14 is not working for 3 days." in comp.description
+    assert "Street light issue reported at the location." in comp.description
     assert comp.image_url is None
     assert comp.assigned_driver_id is None
     assert comp.assigned_driver_name is None
@@ -311,12 +334,10 @@ def test_general_complaint_full_flow_with_whatsapp_location_no_photo_no_driver_t
 
 
 def test_general_complaint_manual_address_and_cancellation(db, citizen, sent_messages):
-    # Start -> category -> description -> manual address -> cancel
+    # Start -> category 4 (skips description) -> manual address -> cancel
     WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="2")
-    WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="4")
-    WhatsAppService.handle_incoming_message(
-        db, citizen.phone_number, "text", text_body="Open drain overflowing near school gate."
-    )
+    cat_res = WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="4")
+    assert cat_res["status"] == "awaiting_general_complaint_location"
     loc_res = WhatsAppService.handle_incoming_message(
         db, citizen.phone_number, "text", text_body="Address: Deopur Main Road, Dhule"
     )
@@ -367,9 +388,9 @@ def test_admin_complaints_api_exposes_general_complaint_description_and_preserve
 
     client = TestClient(app)
 
-    # 1. Create a General Complaint via WhatsApp workflow
+    # 1. Create a General Complaint via WhatsApp workflow (Other issue captures custom description)
     WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="2")
-    WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="3")
+    WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="5")
     desc_text = "Deep pothole outside City Hospital gate causing traffic issues."
     WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body=desc_text)
     WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="Address: Sakri Road, Dhule")
@@ -431,8 +452,8 @@ def test_admin_complaints_api_exposes_general_complaint_description_and_preserve
         # General Complaint
         assert gc_ticket in by_id
         gc_item = by_id[gc_ticket]
-        assert gc_item["type"] == "General: Pothole / damaged road"
-        assert gc_item["description"] == f"[POTHOLE] {desc_text}"
+        assert gc_item["type"] == "General: Other issue"
+        assert gc_item["description"] == f"[OTHER] {desc_text}"
         assert gc_item["location"] == "Sakri Road, Dhule"
         assert gc_item["image_url"] is None
 
