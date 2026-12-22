@@ -1256,9 +1256,12 @@ class WhatsAppService:
             WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
             return {"status": "not_linked", "reply": reply}
 
+        _normalized_cmd = re.sub(r'\s+', ' ', (clean_text or "")).strip()
+        _normalized_upper = _normalized_cmd.upper()
+        _normalized_title = re.sub(r'^[^\w\u0900-\u097F]+', '', _normalized_cmd.lower()).strip()
         is_full_menu_cmd = (
-            clean_text in {"MENU_FULL_MENU", "FULL_MENU", "OPEN_FULL_MENU"}
-            or lowered in {"full menu", "open full menu", "open menu", "पूर्ण मेनू"}
+            _normalized_upper in {"MENU_FULL_MENU", "FULL_MENU", "OPEN_FULL_MENU"}
+            or _normalized_title in {"full menu", "open full menu", "open menu", "पूर्ण मेनू"}
         )
         GREETING_WORDS = {
             "hey", "hello", "hi", "yoo", "yo", "namaskar", "namaste",
@@ -1267,7 +1270,7 @@ class WhatsAppService:
         _clean_letters = re.sub(r'[^a-zA-Z\u0900-\u097F]', '', lowered)
         is_general_state = (citizen.conversation_state or "") in _GENERAL_COMPLAINT_STATES
         is_menu_cmd = (
-            clean_text in {"MENU_MAIN", "MAIN_MENU", "MENU_BACK", "BACK_TO_MENU"}
+            _normalized_upper in {"MENU_MAIN", "MAIN_MENU", "MENU_BACK", "BACK_TO_MENU"}
             or (
                 not is_general_state
                 and (
@@ -1297,11 +1300,7 @@ class WhatsAppService:
             return {"status": "menu_presented", "reply": menu_txt}
 
         def _present_full_menu():
-            if citizen.conversation_state != "IDLE":
-                citizen.conversation_state = "IDLE"
-                citizen.pending_complaint_data = None
-                db.commit()
-
+            # Preserve active General Complaint or Report Waste flows when viewing the menu.
             full_menu_text = WhatsAppService.build_full_menu_text(citizen, db, lang=lang)
             interactive_list = WhatsAppService.build_main_menu_interactive(
                 lang=lang,

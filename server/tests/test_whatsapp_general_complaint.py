@@ -452,3 +452,125 @@ def test_admin_complaints_api_exposes_general_complaint_description_and_preserve
     finally:
         db.query(User).filter(User.id == admin_user.id).delete(synchronize_session=False)
         db.commit()
+
+
+# ---------------------------------------------------------------------------
+# Open Full Menu Webhook button_reply Regression Tests
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "button_reply",
+    [
+        {"id": "OPEN_FULL_MENU", "title": "📋 Open Full Menu"},
+        {"id": "open_full_menu", "title": "📋 Open Full Menu"},
+        {"title": "📋 Open Full Menu"},
+        {"title": "📋 पूर्ण मेनू"},
+    ],
+)
+def test_webhook_button_reply_open_full_menu_sends_single_list(db, citizen, sent_messages, button_reply):
+    """Meta button_reply for Open Full Menu sends exactly one 8-row interactive list."""
+    import hashlib
+    import hmac
+    from fastapi.testclient import TestClient
+    from server.main import app
+    from server.utils.config import config
+
+    client = TestClient(app)
+    orig_secret = config.META_APP_SECRET
+    test_secret = "test_open_full_menu_webhook_secret"
+    config.META_APP_SECRET = test_secret
+    msg_id = f"wamid.ofm_{uuid.uuid4().hex}"
+
+    payload = {
+        "object": "whatsapp_business_account",
+        "entry": [{
+            "id": "100000001",
+            "changes": [{
+                "value": {
+                    "messaging_product": "whatsapp",
+                    "metadata": {"display_phone_number": "15550000001", "phone_number_id": "100000001"},
+                    "messages": [{
+                        "from": citizen.phone_number,
+                        "id": msg_id,
+                        "timestamp": "1710000100",
+                        "type": "interactive",
+                        "interactive": {
+                            "type": "button_reply",
+                            "button_reply": button_reply,
+                        },
+                    }],
+                },
+                "field": "messages",
+            }],
+        }],
+    }
+    raw_body = json.dumps(payload).encode("utf-8")
+    sig = "sha256=" + hmac.new(test_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+
+    try:
+        res = client.post(
+            "/api/whatsapp/webhook",
+            content=raw_body,
+            headers={"Content-Type": "application/json", "X-Hub-Signature-256": sig},
+        )
+        assert res.status_code == 200
+        assert len(sent_messages) == 1
+        interactive = sent_messages[0]["interactive"]
+        assert interactive is not None
+        assert interactive["type"] == "list"
+        assert "buttons" not in interactive["action"]
+        rows = interactive["action"]["sections"][0]["rows"]
+        assert [r["id"] for r in rows] == [
+            "MENU_REPORT_WASTE",
+            "MENU_GENERAL_COMPLAINT",
+            "MENU_VEHICLE_TRACKING",
+            "MENU_COLLECTION_SCHEDULE",
+            "MENU_ECO_WALLET",
+            "MENU_MY_COMPLAINTS",
+            "MENU_NOTICES",
+            "MENU_HELP_LANG",
+        ]
+    finally:
+        config.META_APP_SECRET = orig_secret
+
+
+def test_open_full_menu_distinct_from_main_menu_and_preserves_active_flow(db, citizen, sent_messages):
+    """MENU_MAIN stays distinct from OPEN_FULL_MENU, and OPEN_FULL_MENU does not wipe active flows."""
+    # 1. MENU_MAIN still returns the 3-button welcome message
+    main_res = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "interactive", text_body="MENU_MAIN"
+    )
+    assert main_res["status"] == "menu_presented"
+    assert sent_messages[-1]["interactive"]["type"] == "button"
+
+    # 2. Active General Complaint flow is preserved when opening the full menu
+    sent_messages.clear()
+    citizen.conversation_state = "GENERAL_COMPLAINT_DESCRIPTION"
+    citizen.pending_complaint_data = json.dumps({"flow": "general_complaint", "category_id": "POTHOLE"})
+    db.commit()
+
+    full_res = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "interactive", text_body="OPEN_FULL_MENU"
+    )
+    db.refresh(citizen)
+    assert full_res["status"] == "full_menu_presented"
+    assert len(sent_messages) == 1
+    assert sent_messages[0]["interactive"]["type"] == "list"
+    assert citizen.conversation_state == "GENERAL_COMPLAINT_DESCRIPTION"
+    assert json.loads(citizen.pending_complaint_data)["category_id"] == "POTHOLE"
+
+    # 3. Active Report Waste flow is preserved when opening the full menu
+    sent_messages.clear()
+    citizen.conversation_state = "AWAITING_LOCATION"
+    citizen.pending_complaint_data = json.dumps({"flow": "waste", "image_url": "r2:complaints/keep.jpg"})
+    db.commit()
+
+    full_res2 = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "interactive", text_body="OPEN_FULL_MENU"
+    )
+    db.refresh(citizen)
+    assert full_res2["status"] == "full_menu_presented"
+    assert len(sent_messages) == 1
+    assert sent_messages[0]["interactive"]["type"] == "list"
+    assert citizen.conversation_state == "AWAITING_LOCATION"
+    assert json.loads(citizen.pending_complaint_data)["image_url"] == "r2:complaints/keep.jpg"
