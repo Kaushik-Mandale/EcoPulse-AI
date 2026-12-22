@@ -320,7 +320,7 @@ class WhatsAppService:
         is_mr = (lang or "mr").lower() == "mr"
         header_text = "🏛️ EcoPulse AI"
         footer_text = "धुळे महानगरपालिका" if is_mr else "Dhule Municipal Corporation"
-        button_label = "मेनू उघडा" if is_mr else "Main Menu"
+        button_label = "सेवा निवडा" if is_mr else "Select Service"
         section_title = "नागरी सेवा" if is_mr else "Civic Services"
 
         menu_rows = [
@@ -871,6 +871,10 @@ class WhatsAppService:
                 "type": "interactive",
                 "interactive": interactive
             }
+            logger.info(
+                "[META WHATSAPP] Sending interactive message (interactive_type=%s).",
+                interactive.get("type"),
+            )
         else:
             payload = {
                 "messaging_product": "whatsapp",
@@ -879,6 +883,7 @@ class WhatsAppService:
                 "type": "text",
                 "text": {"body": message_text}
             }
+            logger.info("[META WHATSAPP] Sending text message.")
 
         try:
             with httpx.Client(timeout=10.0) as client:
@@ -1301,17 +1306,20 @@ class WhatsAppService:
 
         def _present_full_menu():
             # Preserve active General Complaint or Report Waste flows when viewing the menu.
-            full_menu_text = WhatsAppService.build_full_menu_text(citizen, db, lang=lang)
-            interactive_list = WhatsAppService.build_main_menu_interactive(
-                lang=lang,
-                greeting_text=full_menu_text
+            interactive_list = WhatsAppService.build_main_menu_interactive(lang=lang)
+            list_body = interactive_list["body"]["text"]
+            logger.info(
+                "[WHATSAPP ROUTE] Selected route=full_menu_list (interactive_type=%s, row_count=%d, lang=%s).",
+                interactive_list.get("type"),
+                len(interactive_list["action"]["sections"][0]["rows"]),
+                lang,
             )
             WhatsAppService.send_meta_whatsapp(
                 citizen.phone_number,
-                message_text=full_menu_text,
+                message_text=list_body,
                 interactive=interactive_list
             )
-            return {"status": "full_menu_presented", "reply": full_menu_text}
+            return {"status": "full_menu_presented", "reply": list_body}
 
         def _start_general_complaint():
             citizen.conversation_state = "GENERAL_COMPLAINT_CATEGORY"
@@ -1326,10 +1334,20 @@ class WhatsAppService:
             )
             return {"status": "awaiting_general_complaint_category", "reply": reply}
 
+        if message_type == "interactive":
+            logger.info(
+                "[WHATSAPP ROUTE] Interactive action received (action=%s, state=%s, is_full_menu=%s, is_main_menu=%s).",
+                _normalized_upper[:40],
+                citizen.conversation_state,
+                is_full_menu_cmd,
+                is_menu_cmd,
+            )
+
         if is_full_menu_cmd:
             return _present_full_menu()
 
         if is_menu_cmd:
+            logger.info("[WHATSAPP ROUTE] Selected route=main_menu_buttons.")
             return _present_main_menu()
 
         # ----------------------------------------------------------------

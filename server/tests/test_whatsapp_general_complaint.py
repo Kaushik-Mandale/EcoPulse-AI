@@ -574,3 +574,117 @@ def test_open_full_menu_distinct_from_main_menu_and_preserves_active_flow(db, ci
     assert sent_messages[0]["interactive"]["type"] == "list"
     assert citizen.conversation_state == "AWAITING_LOCATION"
     assert json.loads(citizen.pending_complaint_data)["image_url"] == "r2:complaints/keep.jpg"
+
+
+def test_serialized_meta_outbound_payload_greeting_then_open_full_menu(db, citizen, monkeypatch):
+    """Verify the actual serialized JSON payloads POSTed to Meta Cloud API for greeting and OPEN_FULL_MENU."""
+    import hashlib
+    import hmac
+    import httpx
+    from fastapi.testclient import TestClient
+    from server.main import app
+    from server.utils.config import config
+
+    client = TestClient(app)
+    orig_secret = config.META_APP_SECRET
+    test_secret = "test_serialized_payload_secret"
+    config.META_APP_SECRET = test_secret
+    monkeypatch.setattr(config, "WHATSAPP_TOKEN", "mock-test-token")
+    monkeypatch.setattr(config, "WHATSAPP_PHONE_NUMBER_ID", "100000001")
+
+    outbound_payloads = []
+    real_post = httpx.Client.post
+
+    def _capture_post(self, url, *args, **kwargs):
+        if "graph.facebook.com" in str(url):
+            outbound_payloads.append(kwargs.get("json"))
+            return httpx.Response(
+                200,
+                request=httpx.Request("POST", url),
+                json={"messages": [{"id": f"wamid.out_{len(outbound_payloads)}"}]},
+            )
+        return real_post(self, url, *args, **kwargs)
+
+    monkeypatch.setattr(httpx.Client, "post", _capture_post)
+
+    def _post_webhook(msg_obj):
+        payload = {
+            "object": "whatsapp_business_account",
+            "entry": [{
+                "id": "100000001",
+                "changes": [{
+                    "value": {
+                        "messaging_product": "whatsapp",
+                        "metadata": {"display_phone_number": "15550000001", "phone_number_id": "100000001"},
+                        "messages": [msg_obj],
+                    },
+                    "field": "messages",
+                }],
+            }],
+        }
+        raw_body = json.dumps(payload).encode("utf-8")
+        sig = "sha256=" + hmac.new(test_secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+        return client.post(
+            "/api/whatsapp/webhook",
+            content=raw_body,
+            headers={"Content-Type": "application/json", "X-Hub-Signature-256": sig},
+        )
+
+    try:
+        # Step 1: Greeting -> exactly 3 quick-reply buttons, 3rd ID == OPEN_FULL_MENU
+        r_greet = _post_webhook({
+            "from": citizen.phone_number,
+            "id": f"wamid.greet_{uuid.uuid4().hex}",
+            "timestamp": "1710000200",
+            "type": "text",
+            "text": {"body": "Hi"},
+        })
+        assert r_greet.status_code == 200
+        assert len(outbound_payloads) == 1
+        greet_out = outbound_payloads[0]
+        assert greet_out["type"] == "interactive"
+        assert greet_out["interactive"]["type"] == "button"
+        buttons = greet_out["interactive"]["action"]["buttons"]
+        assert len(buttons) == 3
+        assert [b["reply"]["id"] for b in buttons] == [
+            "REPORT_WASTE",
+            "GENERAL_COMPLAINT",
+            "OPEN_FULL_MENU",
+        ]
+        third_btn_id = buttons[2]["reply"]["id"]
+        assert third_btn_id == "OPEN_FULL_MENU"
+
+        # Step 2: Meta button_reply with exact 3rd button ID -> exactly 1 native interactive list
+        outbound_payloads.clear()
+        r_full = _post_webhook({
+            "from": citizen.phone_number,
+            "id": f"wamid.ofm_ser_{uuid.uuid4().hex}",
+            "timestamp": "1710000205",
+            "type": "interactive",
+            "interactive": {
+                "type": "button_reply",
+                "button_reply": {"id": third_btn_id, "title": buttons[2]["reply"]["title"]},
+            },
+        })
+        assert r_full.status_code == 200
+        assert len(outbound_payloads) == 1
+        list_out = outbound_payloads[0]
+        assert list_out["type"] == "interactive"
+        assert list_out["interactive"]["type"] == "list"
+        assert list_out["interactive"]["action"]["button"] == "Select Service"
+        assert "buttons" not in list_out["interactive"]["action"]
+        assert "Quick actions" not in list_out["interactive"]["body"]["text"]
+        assert "1. 🗑️ Report Waste" not in list_out["interactive"]["body"]["text"]
+        rows = list_out["interactive"]["action"]["sections"][0]["rows"]
+        assert [r["id"] for r in rows] == [
+            "MENU_REPORT_WASTE",
+            "MENU_GENERAL_COMPLAINT",
+            "MENU_VEHICLE_TRACKING",
+            "MENU_COLLECTION_SCHEDULE",
+            "MENU_ECO_WALLET",
+            "MENU_MY_COMPLAINTS",
+            "MENU_NOTICES",
+            "MENU_HELP_LANG",
+        ]
+    finally:
+        config.META_APP_SECRET = orig_secret

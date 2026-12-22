@@ -307,18 +307,11 @@ def test_full_menu_button_sends_immediate_full_menu_with_quick_actions(db, auth_
     ]
 
     body_text = interactive["body"]["text"]
-    assert "EcoPulse AI — Municipal Services" in body_text
-    assert "नमस्कार! 👋" in body_text or "Hello" in body_text
-    assert "EcoCoin Balance:" in body_text
-    assert "1. 🗑️ Report Waste" in body_text
-    assert "2. ⚠️ General Complaint" in body_text
-    assert "3. 🚛 Garbage Vehicle Tracking" in body_text
-    assert "4. 🗓️ Collection Schedule" in body_text
-    assert "5. 🪙 EcoWallet & Rewards" in body_text
-    assert "6. 📋 My Complaints" in body_text
-    assert "7. 🏆 Municipal Notices" in body_text
-    assert "8. ❓ Help & Language" in body_text
-    assert "Quick actions / झटपट सेवा" in body_text
+    assert "EcoPulse AI — Dhule Municipal Services" in body_text
+    assert "Please select a service from the menu" in body_text
+    assert interactive["action"]["button"] == "Select Service"
+    assert "Quick actions" not in body_text
+    assert "1. 🗑️ Report Waste" not in body_text
 
 
 def test_invalid_selection_handled(db, auth_citizen):
@@ -1494,16 +1487,11 @@ def test_open_full_menu_sends_immediate_full_menu_without_secondary_list_cta(db,
     ]
 
     body_text = interactive["body"]["text"]
-    assert "EcoPulse AI — Municipal Services" in body_text
-    assert "1. 🗑️ Report Waste" in body_text
-    assert "2. ⚠️ General Complaint" in body_text
-    assert "3. 🚛 Garbage Vehicle Tracking" in body_text
-    assert "4. 🗓️ Collection Schedule" in body_text
-    assert "5. 🪙 EcoWallet & Rewards" in body_text
-    assert "6. 📋 My Complaints" in body_text
-    assert "7. 🏆 Municipal Notices" in body_text
-    assert "8. ❓ Help & Language" in body_text
-    assert "Quick actions / झटपट सेवा" in body_text
+    assert "EcoPulse AI — Dhule Municipal Services" in body_text
+    assert "Please select a service from the menu" in body_text
+    assert interactive["action"]["button"] == "Select Service"
+    assert "Quick actions" not in body_text
+    assert "1. 🗑️ Report Waste" not in body_text
 
 
 def test_repeated_open_full_menu_clicks_prevent_recursion_and_duplicates(db, auth_citizen, sent_messages):
@@ -1571,7 +1559,7 @@ def test_marathi_full_menu_localization_and_quick_action_buttons(db, auth_citize
     assert len(sent_messages) == 1
     interactive = sent_messages[0]["interactive"]
     assert interactive["type"] == "list"
-    assert interactive["action"]["button"] == "मेनू उघडा"
+    assert interactive["action"]["button"] == "सेवा निवडा"
     assert len(interactive["action"]["button"]) <= 20
     assert interactive["footer"]["text"] == "धुळे महानगरपालिका"
     rows = interactive["action"]["sections"][0]["rows"]
@@ -1579,17 +1567,10 @@ def test_marathi_full_menu_localization_and_quick_action_buttons(db, auth_citize
     assert len({r["id"] for r in rows}) == 8
 
     body_text = interactive["body"]["text"]
-    assert "EcoPulse AI — नागरी सेवा" in body_text
-    assert "नमस्कार" in body_text
-    assert "1. 🗑️ कचरा नोंदवा / Report Waste" in body_text
-    assert "2. ⚠️ सामान्य तक्रार / General Complaint" in body_text
-    assert "3. 🚛 घंटागाडी ट्रॅकिंग / Garbage Vehicle Tracking" in body_text
-    assert "4. 🗓️ संकलन वेळापत्रक / Collection Schedule" in body_text
-    assert "5. 🪙 इको-वॉलेट आणि रिवॉर्ड्स / EcoWallet & Rewards" in body_text
-    assert "6. 📋 माझ्या तक्रारी / My Complaints" in body_text
-    assert "7. 🏆 महापालिका सूचना / Municipal Notices" in body_text
-    assert "8. ❓ मदत आणि भाषा / Help & Language" in body_text
-    assert "Quick actions / झटपट सेवा" in body_text
+    assert "इकोपल्स AI — धुळे महानगरपालिका" in body_text
+    assert "कृपया खालील मेनूमधून सेवा निवडा" in body_text
+    assert "Quick actions" not in body_text
+    assert "1. 🗑️ कचरा नोंदवा" not in body_text
 
 
 def test_greeting_sends_approved_municipal_template_with_all_services(db, auth_citizen, sent_messages):
