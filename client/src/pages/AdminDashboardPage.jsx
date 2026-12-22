@@ -49,6 +49,7 @@ import {
 const AdminDashboardPage = ({ initialTab = 'Dashboard' }) => {
   const navigate = useNavigate();
   const [activeTab, setActiveTab] = useState(initialTab);
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [user, setUser] = useState(null);
   const [showNotificationToast, setShowNotificationToast] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
