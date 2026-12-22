@@ -302,11 +302,14 @@ def test_general_complaint_marathi(db, sent_messages, monkeypatch):
     res = WhatsAppService.handle_incoming_message(
         db, citizen.phone_number, "text", text_body="मला तक्रार करायची आहे"
     )
-    assert res["status"] == "awaiting_general_complaint"
+    assert res["status"] == "awaiting_general_complaint_category"
     assert res.get("ai_classified") is True
+    assert "कृपया तक्रारीचा प्रकार निवडा" in res["reply"]
+    assert sent_messages[-1]["interactive"]["type"] == "list"
+    assert len(sent_messages[-1]["interactive"]["action"]["sections"][0]["rows"]) == 5
 
     db.refresh(citizen)
-    assert citizen.conversation_state == "AWAITING_GENERAL_COMPLAINT"
+    assert citizen.conversation_state == "GENERAL_COMPLAINT_CATEGORY"
 
 
 # =========================================================================

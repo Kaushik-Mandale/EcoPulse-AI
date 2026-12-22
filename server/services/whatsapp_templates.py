@@ -161,6 +161,52 @@ class WhatsAppTemplates:
                     "🎉 तक्रार नोंदवल्याबद्दल आपल्याला *+10 EcoCoins* मिळाले आहेत!\n"
                     "संबंधित विभागामार्फत लवकरच कार्यवाही केली जाईल."
                 ),
+                "general_complaint_category_prompt": (
+                    "📝 *General Complaint | सामान्य तक्रार*\n\n"
+                    "Please select your complaint category:\n\n"
+                    "1. Garbage not collected\n"
+                    "2. Street light issue\n"
+                    "3. Pothole / damaged road\n"
+                    "4. Drainage / sanitation issue\n"
+                    "5. Other issue\n\n"
+                    "कृपया तक्रारीचा प्रकार निवडा.\n\n"
+                    "After selection, please describe your problem and share the location. "
+                    "Your complaint will be registered for review."
+                ),
+                "general_complaint_description_prompt": (
+                    "Please describe your problem in a few sentences. / "
+                    "कृपया तुमची समस्या थोडक्यात लिहा."
+                ),
+                "general_complaint_other_description_prompt": (
+                    "Please describe the issue in your own words. / "
+                    "कृपया तुमची समस्या स्वतःच्या शब्दांत थोडक्यात लिहा."
+                ),
+                "general_complaint_location_prompt": (
+                    "📍 *Location Required | स्थान आवश्यक*\n\n"
+                    "Please share your WhatsApp location pin or type your address "
+                    "(e.g. 'Address: Station Road, Dhule').\n"
+                    "कृपया आपले WhatsApp लोकेशन शेअर करा किंवा पत्ता टाईप करा "
+                    "(उदा. 'पत्ता: स्टेशन रोड, धुळे')."
+                ),
+                "general_complaint_summary": (
+                    "📝 *General Complaint Summary*\n\n"
+                    "Category: {category}\n"
+                    "Description: {description}\n"
+                    "Location: {location}\n\n"
+                    "Reply:\n"
+                    "1 — Confirm complaint\n"
+                    "2 — Cancel complaint"
+                ),
+                "general_complaint_success": (
+                    "✅ *General Complaint Registered Successfully!*\n\n"
+                    "Your complaint has been submitted for municipal review.\n\n"
+                    "🎫 Tracking ID: {ticket}\n\n"
+                    "Please keep this tracking ID for future reference."
+                ),
+                "general_complaint_cancelled": (
+                    "❌ सामान्य तक्रार नोंदणी रद्द केली आहे. / General complaint registration cancelled.\n\n"
+                    "You can start again anytime from the main menu."
+                ),
 
                 # Complaint Tracking
                 "no_complaints": (
@@ -383,6 +429,52 @@ class WhatsAppTemplates:
                     "🚛 Assigned Officer / Staff: *{driver}*\n\n"
                     "🎉 You earned *+10 EcoCoins* for filing this report!\n"
                     "The respective municipal department has been notified."
+                ),
+                "general_complaint_category_prompt": (
+                    "📝 *General Complaint | सामान्य तक्रार*\n\n"
+                    "Please select your complaint category:\n\n"
+                    "1. Garbage not collected\n"
+                    "2. Street light issue\n"
+                    "3. Pothole / damaged road\n"
+                    "4. Drainage / sanitation issue\n"
+                    "5. Other issue\n\n"
+                    "कृपया तक्रारीचा प्रकार निवडा.\n\n"
+                    "After selection, please describe your problem and share the location. "
+                    "Your complaint will be registered for review."
+                ),
+                "general_complaint_description_prompt": (
+                    "Please describe your problem in a few sentences. / "
+                    "कृपया तुमची समस्या थोडक्यात लिहा."
+                ),
+                "general_complaint_other_description_prompt": (
+                    "Please describe the issue in your own words. / "
+                    "कृपया तुमची समस्या स्वतःच्या शब्दांत थोडक्यात लिहा."
+                ),
+                "general_complaint_location_prompt": (
+                    "📍 *Location Required | स्थान आवश्यक*\n\n"
+                    "Please share your WhatsApp location pin or type your address "
+                    "(e.g. 'Address: Station Road, Dhule').\n"
+                    "कृपया आपले WhatsApp लोकेशन शेअर करा किंवा पत्ता टाईप करा "
+                    "(उदा. 'पत्ता: स्टेशन रोड, धुळे')."
+                ),
+                "general_complaint_summary": (
+                    "📝 *General Complaint Summary*\n\n"
+                    "Category: {category}\n"
+                    "Description: {description}\n"
+                    "Location: {location}\n\n"
+                    "Reply:\n"
+                    "1 — Confirm complaint\n"
+                    "2 — Cancel complaint"
+                ),
+                "general_complaint_success": (
+                    "✅ *General Complaint Registered Successfully!*\n\n"
+                    "Your complaint has been submitted for municipal review.\n\n"
+                    "🎫 Tracking ID: {ticket}\n\n"
+                    "Please keep this tracking ID for future reference."
+                ),
+                "general_complaint_cancelled": (
+                    "❌ General complaint registration cancelled. / सामान्य तक्रार नोंदणी रद्द केली आहे.\n\n"
+                    "You can start again anytime from the main menu."
                 ),
 
                 # Complaint Tracking

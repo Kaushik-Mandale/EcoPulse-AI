@@ -950,6 +950,14 @@ const AdminDashboardPage = ({ initialTab = 'Dashboard' }) => {
                                   }`}></span>
                                   <span>{item.type}</span>
                                 </div>
+                                {item.description && (
+                                  <p
+                                    className="mt-1 text-[11px] font-normal text-slate-500 max-w-xs line-clamp-2"
+                                    title={item.description}
+                                  >
+                                    {item.description}
+                                  </p>
+                                )}
                               </td>
                               <td className="py-3.5 px-4 text-slate-500">Oct 24, 09:15 AM</td>
                               <td className="py-3.5 px-4">

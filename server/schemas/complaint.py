@@ -17,6 +17,7 @@ class ComplaintResponse(BaseModel):
     location: str
     type: str
     ward: str
+    description: Optional[str] = None
     status: str
     assignedTo: Optional[str] = "Unassigned"
     time: str
