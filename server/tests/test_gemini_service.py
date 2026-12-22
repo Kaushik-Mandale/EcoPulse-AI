@@ -163,7 +163,7 @@ def test_gemini_marathi_intent_classification(db, auth_citizen, sent_messages, m
 def test_gemini_english_intent_classification(db, auth_citizen, sent_messages, monkeypatch):
     """
     When a citizen writes English natural language with a non-waste grievance,
-    Gemini classifies it as GENERAL_COMPLAINT, transitioning them to AWAITING_GENERAL_COMPLAINT.
+    Gemini classifies it as GENERAL_COMPLAINT, transitioning them to GENERAL_COMPLAINT_CATEGORY.
     """
     mock_ai = GeminiIntentResult(
         intent="GENERAL_COMPLAINT",
@@ -176,12 +176,15 @@ def test_gemini_english_intent_classification(db, auth_citizen, sent_messages, m
     res = WhatsAppService.handle_incoming_message(
         db, auth_citizen.phone_number, "text", text_body="The street drainage on Sakri Road has been broken for days"
     )
-    assert res["status"] == "awaiting_general_complaint"
+    assert res["status"] == "awaiting_general_complaint_category"
     assert res.get("ai_classified") is True
     assert res.get("intent") == "GENERAL_COMPLAINT"
+    assert "Please select your complaint category" in res["reply"]
+    assert sent_messages[-1]["interactive"]["type"] == "list"
+    assert len(sent_messages[-1]["interactive"]["action"]["sections"][0]["rows"]) == 5
 
     db.refresh(auth_citizen)
-    assert auth_citizen.conversation_state == "AWAITING_GENERAL_COMPLAINT"
+    assert auth_citizen.conversation_state == "GENERAL_COMPLAINT_CATEGORY"
 
 
 def test_gemini_mixed_language_intent(db, auth_citizen, sent_messages, monkeypatch):

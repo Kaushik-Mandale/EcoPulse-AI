@@ -1,0 +1,454 @@
+"""Focused regression tests for WhatsApp Full Menu interactive list and General Complaint workflow."""
+import json
+import uuid
+import pytest
+from server.database.db import SessionLocal, Base, engine
+from server.models.complaint import Complaint
+from server.models.task import DriverTask
+from server.models.whatsapp_session import WhatsAppCitizen, WhatsAppProcessedMessage
+from server.services.whatsapp_service import WhatsAppService
+
+
+@pytest.fixture
+def db():
+    Base.metadata.create_all(bind=engine)
+    session = SessionLocal()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@pytest.fixture
+def sent_messages(monkeypatch):
+    messages = []
+
+    def _capture(to_phone, message_text, buttons=None, interactive=None):
+        messages.append({
+            "to": to_phone,
+            "text": message_text,
+            "buttons": buttons,
+            "interactive": interactive,
+        })
+        return {"status": "simulated", "type": "interactive" if interactive else "text"}
+
+    monkeypatch.setattr(WhatsAppService, "send_meta_whatsapp", staticmethod(_capture))
+    return messages
+
+
+@pytest.fixture
+def citizen(db):
+    run_id = uuid.uuid4().hex[:10]
+    phone = f"91{int(run_id, 16) % 10**10:010d}"
+    c = WhatsAppCitizen(
+        phone_number=phone,
+        full_name="General Complaint Test Citizen",
+        ward="Ward 12",
+        is_authorized=True,
+        preferred_language="en",
+        eco_coins=40,
+        conversation_state="IDLE",
+        pending_complaint_data=None,
+    )
+    db.add(c)
+    db.commit()
+    db.refresh(c)
+    yield c
+    db.query(DriverTask).filter(
+        DriverTask.complaint_id.in_(
+            db.query(Complaint.id).filter(Complaint.whatsapp_citizen_id == c.id)
+        )
+    ).delete(synchronize_session=False)
+    db.query(Complaint).filter(Complaint.whatsapp_citizen_id == c.id).delete(synchronize_session=False)
+    db.query(WhatsAppProcessedMessage).filter(WhatsAppProcessedMessage.phone_number == c.phone_number).delete(synchronize_session=False)
+    db.query(WhatsAppCitizen).filter(WhatsAppCitizen.id == c.id).delete(synchronize_session=False)
+    db.commit()
+
+
+# ---------------------------------------------------------------------------
+# Full Menu Tests
+# ---------------------------------------------------------------------------
+
+def test_open_full_menu_sends_interactive_list_with_eight_unique_services(db, citizen, sent_messages):
+    res = WhatsAppService.handle_incoming_message(
+        db=db,
+        sender_phone=citizen.phone_number,
+        message_type="interactive",
+        text_body="OPEN_FULL_MENU",
+    )
+    assert res["status"] == "full_menu_presented"
+    assert len(sent_messages) == 1
+    interactive = sent_messages[0]["interactive"]
+    assert interactive is not None
+    assert interactive["type"] == "list"
+    sections = interactive["action"]["sections"]
+    assert len(sections) == 1
+    rows = sections[0]["rows"]
+    assert len(rows) == 8
+    row_ids = [r["id"] for r in rows]
+    assert len(set(row_ids)) == 8
+    assert row_ids == [
+        "MENU_REPORT_WASTE",
+        "MENU_GENERAL_COMPLAINT",
+        "MENU_VEHICLE_TRACKING",
+        "MENU_COLLECTION_SCHEDULE",
+        "MENU_ECO_WALLET",
+        "MENU_MY_COMPLAINTS",
+        "MENU_NOTICES",
+        "MENU_HELP_LANG",
+    ]
+
+
+def test_full_menu_general_complaint_starts_category_workflow(db, citizen, sent_messages):
+    res = WhatsAppService.handle_incoming_message(
+        db=db,
+        sender_phone=citizen.phone_number,
+        message_type="interactive",
+        text_body="MENU_GENERAL_COMPLAINT",
+    )
+    db.refresh(citizen)
+    assert res["status"] == "awaiting_general_complaint_category"
+    assert citizen.conversation_state == "GENERAL_COMPLAINT_CATEGORY"
+    interactive = sent_messages[-1]["interactive"]
+    assert interactive["type"] == "list"
+    assert len(interactive["action"]["sections"][0]["rows"]) == 5
+
+
+def test_full_menu_report_waste_still_starts_original_workflow(db, citizen, sent_messages):
+    res = WhatsAppService.handle_incoming_message(
+        db=db,
+        sender_phone=citizen.phone_number,
+        message_type="interactive",
+        text_body="MENU_REPORT_WASTE",
+    )
+    db.refresh(citizen)
+    assert res["status"] == "awaiting_photo"
+    assert citizen.conversation_state == "AWAITING_PHOTO"
+
+
+def test_numeric_reply_2_starts_general_complaint(db, citizen, sent_messages):
+    res = WhatsAppService.handle_incoming_message(
+        db=db,
+        sender_phone=citizen.phone_number,
+        message_type="text",
+        text_body="2",
+    )
+    db.refresh(citizen)
+    assert res["status"] == "awaiting_general_complaint_category"
+    assert citizen.conversation_state == "GENERAL_COMPLAINT_CATEGORY"
+
+
+def test_other_full_menu_handlers_remain_operational(db, citizen, sent_messages):
+    expected = {
+        "MENU_VEHICLE_TRACKING": "truck_unavailable",
+        "MENU_COLLECTION_SCHEDULE": "schedule_unavailable",
+        "MENU_ECO_WALLET": "wallet_info",
+        "MENU_MY_COMPLAINTS": "track_complaints",
+        "MENU_NOTICES": "notices_unavailable",
+        "MENU_HELP_LANG": "help",
+    }
+    for row_id, expected_status in expected.items():
+        res = WhatsAppService.handle_incoming_message(
+            db=db,
+            sender_phone=citizen.phone_number,
+            message_type="interactive",
+            text_body=row_id,
+        )
+        assert res["status"] == expected_status, f"{row_id} returned {res['status']}"
+
+
+# ---------------------------------------------------------------------------
+# General Complaint Tests
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    ("choice", "expected_id", "expected_label"),
+    [
+        ("GC_CAT_GARBAGE_NOT_COLLECTED", "GARBAGE_NOT_COLLECTED", "Garbage not collected"),
+        ("GC_CAT_STREET_LIGHT", "STREET_LIGHT", "Street light issue"),
+        ("GC_CAT_POTHOLE", "POTHOLE", "Pothole / damaged road"),
+        ("GC_CAT_DRAINAGE_SANITATION", "DRAINAGE_SANITATION", "Drainage / sanitation issue"),
+        ("GC_CAT_OTHER", "OTHER", "Other issue"),
+        ("1", "GARBAGE_NOT_COLLECTED", "Garbage not collected"),
+        ("2", "STREET_LIGHT", "Street light issue"),
+        ("3", "POTHOLE", "Pothole / damaged road"),
+        ("4", "DRAINAGE_SANITATION", "Drainage / sanitation issue"),
+        ("5", "OTHER", "Other issue"),
+    ],
+)
+def test_all_five_categories_work_by_id_and_number(db, citizen, sent_messages, choice, expected_id, expected_label):
+    WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="2")
+    res = WhatsAppService.handle_incoming_message(
+        db=db,
+        sender_phone=citizen.phone_number,
+        message_type="interactive" if choice.startswith("GC_CAT_") else "text",
+        text_body=choice,
+    )
+    db.refresh(citizen)
+    assert res["status"] == "awaiting_general_complaint_description"
+    assert res["category_id"] == expected_id
+    assert res["category"] == expected_label
+    assert citizen.conversation_state == "GENERAL_COMPLAINT_DESCRIPTION"
+    if expected_id == "OTHER":
+        assert "own words" in res["reply"].lower()
+
+
+def test_empty_and_overlong_description_rejected_and_image_does_not_start_waste(db, citizen, sent_messages):
+    WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="2")
+    WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="3")
+
+    # Empty description
+    res_empty = WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="   ")
+    db.refresh(citizen)
+    assert res_empty["status"] == "invalid_general_complaint_description"
+    assert citizen.conversation_state == "GENERAL_COMPLAINT_DESCRIPTION"
+
+    # Too long description
+    res_long = WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="x" * 501)
+    db.refresh(citizen)
+    assert res_long["status"] == "invalid_general_complaint_description"
+    assert citizen.conversation_state == "GENERAL_COMPLAINT_DESCRIPTION"
+
+    # Image must NOT switch to Report Waste
+    res_img = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "image", media_url="r2:complaints/should_not_hijack.jpg"
+    )
+    db.refresh(citizen)
+    assert res_img["status"] == "awaiting_general_complaint_description"
+    assert citizen.conversation_state == "GENERAL_COMPLAINT_DESCRIPTION"
+
+    # Valid description starting with "Hi" must NOT trigger main menu
+    res_valid = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "text", text_body="Hi, large pothole near Main Road bus stop."
+    )
+    db.refresh(citizen)
+    assert res_valid["status"] == "awaiting_general_complaint_location"
+    assert citizen.conversation_state == "GENERAL_COMPLAINT_LOCATION"
+    pending = json.loads(citizen.pending_complaint_data)
+    assert pending["description"] == "Hi, large pothole near Main Road bus stop."
+
+
+def test_general_complaint_full_flow_with_whatsapp_location_no_photo_no_driver_task(db, citizen, sent_messages):
+    # 1. Start
+    r1 = WhatsAppService.handle_incoming_message(db, citizen.phone_number, "interactive", text_body="GENERAL_COMPLAINT")
+    assert r1["status"] == "awaiting_general_complaint_category"
+
+    # 2. Category
+    r2 = WhatsAppService.handle_incoming_message(db, citizen.phone_number, "interactive", text_body="GC_CAT_STREET_LIGHT")
+    assert r2["status"] == "awaiting_general_complaint_description"
+
+    # 3. Description
+    r3 = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "text", text_body="Street light pole #14 is not working for 3 days."
+    )
+    assert r3["status"] == "awaiting_general_complaint_location"
+
+    # 4. WhatsApp Location
+    r4 = WhatsAppService.handle_incoming_message(
+        db,
+        citizen.phone_number,
+        "location",
+        latitude=20.9042,
+        longitude=74.7749,
+        location_name="Agra Road",
+        location_address="Dhule",
+    )
+    assert r4["status"] == "awaiting_general_complaint_confirmation"
+    assert "Street light issue" in r4["reply"]
+    assert "Street light pole #14 is not working for 3 days." in r4["reply"]
+    assert "Agra Road" in r4["reply"]
+    # No complaint created before explicit confirmation
+    assert db.query(Complaint).filter(Complaint.whatsapp_citizen_id == citizen.id).count() == 0
+
+    # 5. Confirm with idempotent message_id
+    msg_id = f"wamid.gc_confirm_{uuid.uuid4().hex}"
+    db.add(WhatsAppProcessedMessage(message_id=msg_id, phone_number=citizen.phone_number, message_type="interactive", status="PROCESSING"))
+    db.commit()
+
+    r5 = WhatsAppService.handle_incoming_message(
+        db,
+        citizen.phone_number,
+        "interactive",
+        text_body="GC_CONFIRM",
+        message_id=msg_id,
+    )
+    db.refresh(citizen)
+    assert r5["status"] == "general_complaint_created"
+    assert r5["ticket"] in r5["reply"]
+    assert "General Complaint Registered Successfully" in r5["reply"]
+    assert citizen.conversation_state == "IDLE"
+    assert citizen.pending_complaint_data is None
+    assert citizen.eco_coins == 40  # No waste EcoCoins awarded
+
+    complaints = db.query(Complaint).filter(Complaint.whatsapp_citizen_id == citizen.id).all()
+    assert len(complaints) == 1
+    comp = complaints[0]
+    assert comp.tracking_number == r5["ticket"]
+    assert comp.waste_type == "General: Street light issue"
+    assert "[STREET_LIGHT]" in comp.description
+    assert "Street light pole #14 is not working for 3 days." in comp.description
+    assert comp.image_url is None
+    assert comp.assigned_driver_id is None
+    assert comp.assigned_driver_name is None
+    assert abs(comp.latitude - 20.9042) < 1e-4
+    assert abs(comp.longitude - 74.7749) < 1e-4
+    assert db.query(DriverTask).filter(DriverTask.complaint_id == comp.id).count() == 0
+
+    # 6. Repeated confirmation with same message_id must not duplicate
+    citizen.conversation_state = "GENERAL_COMPLAINT_CONFIRMATION"
+    db.commit()
+    r6 = WhatsAppService.handle_incoming_message(
+        db,
+        citizen.phone_number,
+        "interactive",
+        text_body="GC_CONFIRM",
+        message_id=msg_id,
+    )
+    assert r6["status"] == "general_complaint_created"
+    assert r6["ticket"] == comp.tracking_number
+    assert r6.get("recovered") is True
+    assert db.query(Complaint).filter(Complaint.whatsapp_citizen_id == citizen.id).count() == 1
+
+
+def test_general_complaint_manual_address_and_cancellation(db, citizen, sent_messages):
+    # Start -> category -> description -> manual address -> cancel
+    WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="2")
+    WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="4")
+    WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "text", text_body="Open drain overflowing near school gate."
+    )
+    loc_res = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "text", text_body="Address: Deopur Main Road, Dhule"
+    )
+    assert loc_res["status"] == "awaiting_general_complaint_confirmation"
+    assert "Deopur Main Road, Dhule" in loc_res["reply"]
+
+    cancel_res = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "interactive", text_body="GC_CANCEL"
+    )
+    db.refresh(citizen)
+    assert cancel_res["status"] == "general_complaint_cancelled"
+    assert citizen.conversation_state == "IDLE"
+    assert citizen.pending_complaint_data is None
+    assert db.query(Complaint).filter(Complaint.whatsapp_citizen_id == citizen.id).count() == 0
+
+
+def test_idle_location_guard_and_report_waste_flow_remain_intact(db, citizen, sent_messages):
+    # Unsolicited IDLE location must not prompt for photo
+    idle_loc = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "location", latitude=20.9042, longitude=74.7749
+    )
+    db.refresh(citizen)
+    assert idle_loc["status"] == "unexpected_location"
+    assert "photo" not in idle_loc["reply"].lower()
+    assert "फोटो" not in idle_loc["reply"]
+    assert citizen.conversation_state == "IDLE"
+    assert db.query(Complaint).filter(Complaint.whatsapp_citizen_id == citizen.id).count() == 0
+
+    # Explicit Report Waste -> photo -> location still creates a waste complaint
+    r_menu = WhatsAppService.handle_incoming_message(db, citizen.phone_number, "interactive", text_body="MENU_REPORT_WASTE")
+    assert r_menu["status"] == "awaiting_photo"
+    r_photo = WhatsAppService.handle_incoming_message(db, citizen.phone_number, "image", media_url="r2:complaints/regression_gc.jpg")
+    assert r_photo["status"] == "awaiting_location"
+    r_loc = WhatsAppService.handle_incoming_message(db, citizen.phone_number, "location", latitude=20.9042, longitude=74.7749)
+    assert r_loc["status"] == "complaint_created"
+    assert db.query(Complaint).filter(Complaint.whatsapp_citizen_id == citizen.id).count() == 1
+
+
+# ---------------------------------------------------------------------------
+# Admin Complaints API Description Visibility Tests
+# ---------------------------------------------------------------------------
+
+def test_admin_complaints_api_exposes_general_complaint_description_and_preserves_auth(db, citizen, sent_messages):
+    from fastapi.testclient import TestClient
+    from server.main import app
+    from server.models.user import User
+    from server.utils.security import create_access_token, hash_password
+
+    client = TestClient(app)
+
+    # 1. Create a General Complaint via WhatsApp workflow
+    WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="2")
+    WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="3")
+    desc_text = "Deep pothole outside City Hospital gate causing traffic issues."
+    WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body=desc_text)
+    WhatsAppService.handle_incoming_message(db, citizen.phone_number, "text", text_body="Address: Sakri Road, Dhule")
+    conf = WhatsAppService.handle_incoming_message(db, citizen.phone_number, "interactive", text_body="GC_CONFIRM")
+    assert conf["status"] == "general_complaint_created"
+    gc_ticket = conf["ticket"]
+
+    # 2. Create a waste complaint with an R2 image reference and a legacy complaint with NULL description
+    waste_ticket = f"DHL-2026-W12-TSTW{uuid.uuid4().hex[:5].upper()}"
+    null_ticket = f"DHL-2026-W12-TSTN{uuid.uuid4().hex[:5].upper()}"
+    waste_comp = Complaint(
+        tracking_number=waste_ticket,
+        whatsapp_citizen_id=citizen.id,
+        ward="Ward 12",
+        location_address="Station Road, Dhule",
+        waste_type="Mixed Municipal Waste",
+        description="Overflowing community bin near bus stop.",
+        image_url="r2:complaints/admin_vis_waste.jpg",
+        status="Pending",
+    )
+    null_comp = Complaint(
+        tracking_number=null_ticket,
+        whatsapp_citizen_id=citizen.id,
+        ward="Ward 12",
+        location_address="Old Agra Road, Dhule",
+        waste_type="Garbage Overflow",
+        description=None,
+        image_url=None,
+        status="Pending",
+    )
+    db.add_all([waste_comp, null_comp])
+    db.commit()
+
+    # Create explicit admin user for JWT
+    admin_email = f"admin_gc_{uuid.uuid4().hex[:6]}@ecopulse.test"
+    admin_user = User(
+        full_name="Test Admin GC",
+        email=admin_email,
+        employee_id=f"EMP-{uuid.uuid4().hex[:6].upper()}",
+        role="admin",
+        hashed_password=hash_password("TestPass123!"),
+        is_active=True,
+    )
+    db.add(admin_user)
+    db.commit()
+    db.refresh(admin_user)
+
+    try:
+        # 3. Unauthenticated request must remain rejected (401)
+        unauth_res = client.get("/api/admin/complaints")
+        assert unauth_res.status_code == 401
+
+        # 4. Authenticated admin request returns all three complaints with expected fields
+        token = create_access_token({"sub": admin_user.email, "role": "admin"})
+        admin_res = client.get("/api/admin/complaints", headers={"Authorization": f"Bearer {token}"})
+        assert admin_res.status_code == 200
+        by_id = {item["id"]: item for item in admin_res.json()}
+
+        # General Complaint
+        assert gc_ticket in by_id
+        gc_item = by_id[gc_ticket]
+        assert gc_item["type"] == "General: Pothole / damaged road"
+        assert gc_item["description"] == f"[POTHOLE] {desc_text}"
+        assert gc_item["location"] == "Sakri Road, Dhule"
+        assert gc_item["image_url"] is None
+
+        # Waste Complaint — preserves existing fields and does NOT expose raw r2: reference
+        assert waste_ticket in by_id
+        w_item = by_id[waste_ticket]
+        assert w_item["type"] == "Mixed Municipal Waste"
+        assert w_item["description"] == "Overflowing community bin near bus stop."
+        assert w_item["image_url"] == f"/api/complaints/{waste_ticket}/image"
+        assert "r2:" not in (w_item["image_url"] or "")
+
+        # Legacy Complaint with NULL description serializes cleanly
+        assert null_ticket in by_id
+        n_item = by_id[null_ticket]
+        assert n_item["description"] is None
+        assert n_item["type"] == "Garbage Overflow"
+    finally:
+        db.query(User).filter(User.id == admin_user.id).delete(synchronize_session=False)
+        db.commit()

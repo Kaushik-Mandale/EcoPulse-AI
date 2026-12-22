@@ -394,6 +394,7 @@ class ComplaintService:
             location=c.location_address,
             type=c.waste_type,
             ward=c.ward,
+            description=c.description,
             status=c.status,
             assignedTo=c.assigned_driver_name or "Unassigned",
             time="10 mins ago" if c.status == "In Progress" else ("25 mins ago" if c.status == "Pending" else "1 hour ago"),

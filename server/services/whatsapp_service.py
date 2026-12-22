@@ -40,6 +40,25 @@ _EVENT_CATEGORIES = (
     ("OTHER", "📌 इतर / Other", "इतर कार्यक्रम / Other Event"),
 )
 
+_GENERAL_COMPLAINT_CATEGORIES = (
+    ("GARBAGE_NOT_COLLECTED", "Garbage not collected", "Garbage not collected", "कचरा उचलला गेला नाही", "1"),
+    ("STREET_LIGHT", "Street light issue", "Street light issue", "पथदिव्याची समस्या", "2"),
+    ("POTHOLE", "Pothole / damaged road", "Pothole / damaged road", "खड्डा / खराब रस्ता", "3"),
+    ("DRAINAGE_SANITATION", "Drainage / sanitation issue", "Drainage / sanitation", "गटार / स्वच्छता समस्या", "4"),
+    ("OTHER", "Other issue", "Other issue", "इतर समस्या", "5"),
+)
+_GENERAL_COMPLAINT_CATEGORY_MAP = {
+    cat_id: {"id": cat_id, "label": label, "short_title": short_title, "mr_label": mr_label, "number": num}
+    for cat_id, label, short_title, mr_label, num in _GENERAL_COMPLAINT_CATEGORIES
+}
+_GENERAL_COMPLAINT_STATES = {
+    "GENERAL_COMPLAINT_CATEGORY",
+    "GENERAL_COMPLAINT_DESCRIPTION",
+    "GENERAL_COMPLAINT_LOCATION",
+    "GENERAL_COMPLAINT_CONFIRMATION",
+}
+_GENERAL_COMPLAINT_MAX_DESC_LEN = 500
+
 
 def _generate_event_reference_id() -> str:
     """Generate a collision-resistant WhatsApp public event reference ID.
@@ -582,6 +601,58 @@ class WhatsAppService:
                 ]
             }
         }
+
+    @staticmethod
+    def build_general_complaint_categories_interactive(lang: str = "mr", body_text: Optional[str] = None) -> dict:
+        """Construct a Meta WhatsApp interactive list message for the 5 General Complaint categories."""
+        is_mr = (lang or "mr").lower() == "mr"
+        header_text = "📝 General Complaint"
+        footer_text = "धुळे महानगरपालिका" if is_mr else "Dhule Municipal Corporation"
+        button_label = "श्रेणी निवडा" if is_mr else "Select Category"
+        section_title = "तक्रार प्रकार" if is_mr else "Complaint Categories"
+
+        rows = [
+            {
+                "id": f"GC_CAT_{cat_id}",
+                "title": short_title[:24],
+                "description": (f"{label} / {mr_label}" if is_mr else label)[:72],
+            }
+            for cat_id, label, short_title, mr_label, _ in _GENERAL_COMPLAINT_CATEGORIES
+        ]
+
+        body = (body_text or "").strip() or (
+            "कृपया तक्रारीचा प्रकार निवडा. / Please select your complaint category:"
+        )
+
+        return {
+            "type": "list",
+            "header": {"type": "text", "text": header_text[:60]},
+            "body": {"text": body[:1024]},
+            "footer": {"text": footer_text[:60]},
+            "action": {
+                "button": button_label[:20],
+                "sections": [
+                    {
+                        "title": section_title[:24],
+                        "rows": rows,
+                    }
+                ],
+            },
+        }
+
+    @staticmethod
+    def resolve_general_complaint_category(text: str) -> Optional[dict]:
+        """Resolve a category row ID, raw ID, or numeric choice 1-5 to its category metadata."""
+        cleaned = (text or "").strip()
+        upper = cleaned.upper()
+        if upper.startswith("GC_CAT_"):
+            return _GENERAL_COMPLAINT_CATEGORY_MAP.get(upper[7:])
+        if upper in _GENERAL_COMPLAINT_CATEGORY_MAP:
+            return _GENERAL_COMPLAINT_CATEGORY_MAP[upper]
+        for cat in _GENERAL_COMPLAINT_CATEGORY_MAP.values():
+            if cleaned == cat["number"]:
+                return cat
+        return None
 
     @staticmethod
     def parse_and_validate_event_date(date_str: str) -> tuple[bool, Optional[date], Optional[str]]:
@@ -1194,11 +1265,17 @@ class WhatsAppService:
             "नमस्कार", "नमस्ते", "menu", "start"
         }
         _clean_letters = re.sub(r'[^a-zA-Z\u0900-\u097F]', '', lowered)
+        is_general_state = (citizen.conversation_state or "") in _GENERAL_COMPLAINT_STATES
         is_menu_cmd = (
-            lowered in GREETING_WORDS
-            or _clean_letters in GREETING_WORDS
-            or any(lowered.startswith(w) for w in ["hey", "hello", "hi", "yoo", "yo", "namaskar", "namaste", "नमस्कार", "नमस्ते"])
-            or clean_text in {"MENU_MAIN", "MAIN_MENU", "MENU_BACK", "BACK_TO_MENU"}
+            clean_text in {"MENU_MAIN", "MAIN_MENU", "MENU_BACK", "BACK_TO_MENU"}
+            or (
+                not is_general_state
+                and (
+                    lowered in GREETING_WORDS
+                    or _clean_letters in GREETING_WORDS
+                    or any(lowered.startswith(w) for w in ["hey", "hello", "hi", "yoo", "yo", "namaskar", "namaste", "नमस्कार", "नमस्ते"])
+                )
+            )
         )
 
         def _present_main_menu(extra_note: str = ""):
@@ -1226,16 +1303,29 @@ class WhatsAppService:
                 db.commit()
 
             full_menu_text = WhatsAppService.build_full_menu_text(citizen, db, lang=lang)
-            interactive_btns = WhatsAppService.build_primary_buttons_interactive(
+            interactive_list = WhatsAppService.build_main_menu_interactive(
                 lang=lang,
-                body_text=full_menu_text
+                greeting_text=full_menu_text
             )
             WhatsAppService.send_meta_whatsapp(
                 citizen.phone_number,
                 message_text=full_menu_text,
-                interactive=interactive_btns
+                interactive=interactive_list
             )
             return {"status": "full_menu_presented", "reply": full_menu_text}
+
+        def _start_general_complaint():
+            citizen.conversation_state = "GENERAL_COMPLAINT_CATEGORY"
+            citizen.pending_complaint_data = json.dumps({"flow": "general_complaint"})
+            db.commit()
+            reply = strings["general_complaint_category_prompt"]
+            cat_list = WhatsAppService.build_general_complaint_categories_interactive(lang=lang, body_text=reply)
+            WhatsAppService.send_meta_whatsapp(
+                citizen.phone_number,
+                message_text=reply,
+                interactive=cat_list
+            )
+            return {"status": "awaiting_general_complaint_category", "reply": reply}
 
         if is_full_menu_cmd:
             return _present_full_menu()
@@ -1246,9 +1336,10 @@ class WhatsAppService:
         # ----------------------------------------------------------------
         # GLOBAL CANCELLATION: Return to IDLE from any in-flight state
         # ----------------------------------------------------------------
-        is_cancel = clean_text in {"CANCEL", "EVENT_CANCEL"} or lowered in {"cancel", "रद्द", "थांबा", "stop"}
+        is_cancel = clean_text in {"CANCEL", "EVENT_CANCEL", "GC_CANCEL"} or lowered in {"cancel", "रद्द", "थांबा", "stop"}
         if is_cancel and citizen.conversation_state != "IDLE":
             was_event = (citizen.conversation_state or "").startswith("AWAITING_EVENT")
+            was_general = (citizen.conversation_state or "") in _GENERAL_COMPLAINT_STATES
             citizen.conversation_state = "IDLE"
             citizen.pending_complaint_data = None
             db.commit()
@@ -1256,6 +1347,10 @@ class WhatsAppService:
                 reply = strings["event_cancelled"]
                 WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
                 return {"status": "event_cancelled", "reply": reply}
+            elif was_general:
+                reply = strings["general_complaint_cancelled"]
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                return {"status": "general_complaint_cancelled", "reply": reply}
             else:
                 cancel_reply = (
                     "❌ तक्रार नोंदणी रद्द केली आहे. / Complaint registration cancelled.\n\n"
@@ -1263,6 +1358,262 @@ class WhatsAppService:
                 )
                 WhatsAppService.send_meta_whatsapp(citizen.phone_number, cancel_reply)
                 return {"status": "cancelled", "reply": cancel_reply}
+
+        # ----------------------------------------------------------------
+        # GENERAL COMPLAINT STATE MACHINE (Isolated from Report Waste)
+        # ----------------------------------------------------------------
+        if citizen.conversation_state == "GENERAL_COMPLAINT_CATEGORY":
+            selected_cat = (
+                WhatsAppService.resolve_general_complaint_category(clean_text)
+                if message_type in {"text", "interactive"}
+                else None
+            )
+            if selected_cat:
+                pending = {"flow": "general_complaint", "category_id": selected_cat["id"], "category_label": selected_cat["label"]}
+                citizen.conversation_state = "GENERAL_COMPLAINT_DESCRIPTION"
+                citizen.pending_complaint_data = json.dumps(pending)
+                db.commit()
+                if selected_cat["id"] == "OTHER":
+                    reply = strings["general_complaint_other_description_prompt"]
+                else:
+                    reply = strings["general_complaint_description_prompt"]
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                return {
+                    "status": "awaiting_general_complaint_description",
+                    "reply": reply,
+                    "category_id": selected_cat["id"],
+                    "category": selected_cat["label"],
+                }
+            else:
+                reply = strings["general_complaint_category_prompt"]
+                cat_list = WhatsAppService.build_general_complaint_categories_interactive(lang=lang, body_text=reply)
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply, interactive=cat_list)
+                return {"status": "awaiting_general_complaint_category", "reply": reply}
+
+        if citizen.conversation_state == "GENERAL_COMPLAINT_DESCRIPTION":
+            if message_type == "image" or media_id or ("http" in media_url):
+                reply = (
+                    "📷 No photo is required for a General Complaint. "
+                    "Please describe your issue in text.\n\n"
+                    + strings["general_complaint_description_prompt"]
+                )
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                return {"status": "awaiting_general_complaint_description", "reply": reply}
+
+            desc = (clean_text or "").strip()
+            if message_type != "text" or not desc:
+                reply = (
+                    "⚠️ Description cannot be empty. Please write a brief description of your issue.\n\n"
+                    + strings["general_complaint_description_prompt"]
+                )
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                return {"status": "invalid_general_complaint_description", "reply": reply}
+
+            if len(desc) > _GENERAL_COMPLAINT_MAX_DESC_LEN:
+                reply = (
+                    f"⚠️ Description is too long (maximum {_GENERAL_COMPLAINT_MAX_DESC_LEN} characters). "
+                    "Please shorten your message and send it again."
+                )
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                return {"status": "invalid_general_complaint_description", "reply": reply}
+
+            pending = json.loads(citizen.pending_complaint_data or "{}")
+            pending["flow"] = "general_complaint"
+            pending["description"] = desc
+            citizen.conversation_state = "GENERAL_COMPLAINT_LOCATION"
+            citizen.pending_complaint_data = json.dumps(pending)
+            db.commit()
+            reply = strings["general_complaint_location_prompt"]
+            WhatsAppService.send_meta_location_request(citizen.phone_number, reply)
+            return {"status": "awaiting_general_complaint_location", "reply": reply}
+
+        if citizen.conversation_state == "GENERAL_COMPLAINT_LOCATION":
+            if message_type == "image" or media_id or ("http" in media_url):
+                reply = (
+                    "📷 No photo is required for a General Complaint. "
+                    "Please share your location pin or type your address.\n\n"
+                    + strings["general_complaint_location_prompt"]
+                )
+                WhatsAppService.send_meta_location_request(citizen.phone_number, reply)
+                return {"status": "awaiting_general_complaint_location", "reply": reply}
+
+            loc_captured = False
+            lat_val = None
+            lng_val = None
+            loc_addr = None
+
+            if message_type == "location" or (latitude is not None and longitude is not None):
+                try:
+                    lat_val = float(latitude)
+                    lng_val = float(longitude)
+                    valid_loc = (
+                        math.isfinite(lat_val)
+                        and math.isfinite(lng_val)
+                        and -90 <= lat_val <= 90
+                        and -180 <= lng_val <= 180
+                    )
+                except (TypeError, ValueError):
+                    valid_loc = False
+
+                if not valid_loc:
+                    reply = strings["invalid_location"]
+                    WhatsAppService.send_meta_location_request(citizen.phone_number, reply)
+                    return {"status": "invalid_location", "reply": reply}
+
+                explicit_parts = [
+                    str(p).strip() for p in (location_name, location_address)
+                    if p and str(p).strip()
+                ]
+                if explicit_parts:
+                    loc_addr = f"{', '.join(explicit_parts)} ({lat_val:.6f}, {lng_val:.6f})"
+                else:
+                    loc_addr = f"Geotagged via WhatsApp ({lat_val:.6f}, {lng_val:.6f})"
+                loc_captured = True
+
+            elif message_type == "text":
+                if clean_text.upper().startswith("ADDRESS:") or clean_text.startswith("पत्ता:"):
+                    manual_addr = clean_text.split(":", 1)[1].strip()
+                    if manual_addr:
+                        loc_addr = manual_addr
+                        loc_captured = True
+                elif len(clean_text) > 3 and not clean_text.isdigit():
+                    loc_addr = clean_text
+                    loc_captured = True
+
+            if not loc_captured:
+                reply = strings["general_complaint_location_prompt"]
+                WhatsAppService.send_meta_location_request(citizen.phone_number, reply)
+                return {"status": "awaiting_general_complaint_location", "reply": reply}
+
+            pending = json.loads(citizen.pending_complaint_data or "{}")
+            pending["latitude"] = lat_val
+            pending["longitude"] = lng_val
+            pending["location_address"] = loc_addr[:255]
+            citizen.conversation_state = "GENERAL_COMPLAINT_CONFIRMATION"
+            citizen.pending_complaint_data = json.dumps(pending)
+            db.commit()
+
+            summary_text = strings["general_complaint_summary"].format(
+                category=pending.get("category_label", "General Complaint"),
+                description=pending.get("description", ""),
+                location=pending["location_address"],
+            )
+            confirm_buttons = [
+                ("GC_CONFIRM", "✅ Confirm / खात्री"),
+                ("GC_CANCEL", "❌ Cancel / रद्द"),
+            ]
+            interactive = WhatsAppService.build_quick_buttons_interactive(summary_text, confirm_buttons)
+            WhatsAppService.send_meta_whatsapp(citizen.phone_number, summary_text, interactive=interactive)
+            return {"status": "awaiting_general_complaint_confirmation", "reply": summary_text}
+
+        if citizen.conversation_state == "GENERAL_COMPLAINT_CONFIRMATION":
+            if clean_text in {"GC_CONFIRM", "1"} or lowered in {"confirm", "confirm complaint", "yes", "हो", "खात्री"}:
+                if message_id:
+                    from server.models.whatsapp_session import WhatsAppProcessedMessage
+                    proc_msg = db.query(WhatsAppProcessedMessage).filter(
+                        WhatsAppProcessedMessage.message_id == message_id
+                    ).first()
+                    if proc_msg and proc_msg.complaint_id:
+                        existing_c = db.query(Complaint).filter(Complaint.id == proc_msg.complaint_id).first()
+                        if existing_c:
+                            reply = strings["general_complaint_success"].format(ticket=existing_c.tracking_number)
+                            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                            return {
+                                "status": "general_complaint_created",
+                                "ticket": existing_c.tracking_number,
+                                "reply": reply,
+                                "recovered": True,
+                            }
+
+                pending = json.loads(citizen.pending_complaint_data or "{}")
+                category_id = pending.get("category_id", "OTHER")
+                category_label = pending.get("category_label", "Other issue")
+                description = (pending.get("description") or "").strip()
+                location_addr = (pending.get("location_address") or "Location not provided")[:255]
+                lat_val = pending.get("latitude")
+                lng_val = pending.get("longitude")
+                complaint_ward = citizen.ward or "Unassigned"
+                waste_type_val = f"General: {category_label}"[:50]
+                full_description = f"[{category_id}] {description}"
+
+                _state_before = citizen.conversation_state
+                _pending_before = citizen.pending_complaint_data
+                ticket_num = None
+                for _attempt in range(_WA_MAX_RETRIES):
+                    ticket_num = _generate_whatsapp_tracking_id(citizen.ward or "0")
+                    try:
+                        new_complaint = Complaint(
+                            tracking_number=ticket_num,
+                            citizen_id=citizen.user_id,
+                            whatsapp_citizen_id=citizen.id,
+                            ward=complaint_ward,
+                            location_address=location_addr,
+                            latitude=lat_val,
+                            longitude=lng_val,
+                            waste_type=waste_type_val,
+                            description=full_description,
+                            image_url=None,
+                            ai_status="Pending Review",
+                            ai_confidence=0.0,
+                            status="Pending",
+                            assigned_driver_id=None,
+                            assigned_driver_name=None,
+                        )
+                        db.add(new_complaint)
+                        db.flush()
+
+                        if message_id:
+                            from server.models.whatsapp_session import WhatsAppProcessedMessage
+                            db.query(WhatsAppProcessedMessage).filter(
+                                WhatsAppProcessedMessage.message_id == message_id
+                            ).update({"complaint_id": new_complaint.id})
+
+                        citizen.conversation_state = "IDLE"
+                        citizen.pending_complaint_data = None
+                        db.commit()
+                        break
+                    except Exception as exc:
+                        db.rollback()
+                        citizen.conversation_state = _state_before
+                        citizen.pending_complaint_data = _pending_before
+                        if _is_tracking_number_collision(exc):
+                            if _attempt < _WA_MAX_RETRIES - 1:
+                                continue
+                            raise RuntimeError("Could not generate a unique WhatsApp tracking number.") from exc
+                        raise
+
+                reply = strings["general_complaint_success"].format(ticket=ticket_num)
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                return {
+                    "status": "general_complaint_created",
+                    "ticket": ticket_num,
+                    "category_id": category_id,
+                    "category": category_label,
+                    "reply": reply,
+                }
+
+            elif clean_text in {"GC_CANCEL", "2"} or lowered in {"cancel", "cancel complaint", "no", "नाही", "रद्द"}:
+                citizen.conversation_state = "IDLE"
+                citizen.pending_complaint_data = None
+                db.commit()
+                reply = strings["general_complaint_cancelled"]
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                return {"status": "general_complaint_cancelled", "reply": reply}
+
+            else:
+                pending = json.loads(citizen.pending_complaint_data or "{}")
+                summary_text = strings["general_complaint_summary"].format(
+                    category=pending.get("category_label", "General Complaint"),
+                    description=pending.get("description", ""),
+                    location=pending.get("location_address", "Location not provided"),
+                )
+                confirm_buttons = [
+                    ("GC_CONFIRM", "✅ Confirm / खात्री"),
+                    ("GC_CANCEL", "❌ Cancel / रद्द"),
+                ]
+                interactive = WhatsAppService.build_quick_buttons_interactive(summary_text, confirm_buttons)
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, summary_text, interactive=interactive)
+                return {"status": "awaiting_general_complaint_confirmation", "reply": summary_text}
 
         # ----------------------------------------------------------------
         # PUBLIC EVENT REPORTING STATE MACHINE
@@ -1917,13 +2268,10 @@ class WhatsAppService:
                     return {"status": "awaiting_photo", "reply": reply, "ai_classified": True, "intent": ai_res.intent}
 
                 if ai_res.intent == "GENERAL_COMPLAINT":
-                    citizen.conversation_state = "AWAITING_GENERAL_COMPLAINT"
-                    db.commit()
-                    reply = strings["general_complaint_prompt"]
-                    btn = [("MENU_MAIN", "मुख्य मेनू" if lang == "mr" else "Main Menu")]
-                    interactive = WhatsAppService.build_quick_buttons_interactive(reply, btn)
-                    WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply, interactive=interactive)
-                    return {"status": "awaiting_general_complaint", "reply": reply, "ai_classified": True, "intent": "GENERAL_COMPLAINT"}
+                    res = _start_general_complaint()
+                    res["ai_classified"] = True
+                    res["intent"] = "GENERAL_COMPLAINT"
+                    return res
 
                 if ai_res.intent == "TRACK_COMPLAINT":
                     complaints_query = db.query(Complaint).filter(
@@ -2009,17 +2357,10 @@ class WhatsAppService:
                     return {"status": "help", "reply": reply, "ai_classified": True, "intent": "HELP"}
 
                 if ai_res.intent == "OPEN_MENU":
-                    full_menu_text = WhatsAppService.build_full_menu_text(citizen, db, lang=lang)
-                    interactive_btns = WhatsAppService.build_primary_buttons_interactive(
-                        lang=lang,
-                        body_text=full_menu_text
-                    )
-                    WhatsAppService.send_meta_whatsapp(
-                        citizen.phone_number,
-                        message_text=full_menu_text,
-                        interactive=interactive_btns
-                    )
-                    return {"status": "full_menu_presented", "reply": full_menu_text, "ai_classified": True, "intent": "OPEN_MENU"}
+                    res = _present_full_menu()
+                    res["ai_classified"] = True
+                    res["intent"] = "OPEN_MENU"
+                    return res
 
                 if ai_res.intent == "CHANGE_LANGUAGE":
                     if ai_res.target_language in {"en", "mr"}:
@@ -2085,13 +2426,7 @@ class WhatsAppService:
 
         # Option 2: General Complaint
         if clean_text in {"MENU_GENERAL_COMPLAINT", "GENERAL_COMPLAINT", "2"} or "सामान्य" in lowered or "general" in lowered:
-            citizen.conversation_state = "AWAITING_GENERAL_COMPLAINT"
-            db.commit()
-            reply = strings["general_complaint_prompt"]
-            btn = [("MENU_MAIN", "मुख्य मेनू" if lang == "mr" else "Main Menu")]
-            interactive = WhatsAppService.build_quick_buttons_interactive(reply, btn)
-            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply, interactive=interactive)
-            return {"status": "awaiting_general_complaint", "reply": reply}
+            return _start_general_complaint()
 
         # Option 3: Live Truck Tracking
         if clean_text in {"MENU_VEHICLE_TRACKING", "3"} or "गाडी" in lowered or "घंटागाडी" in lowered or "truck" in lowered or "vehicle" in lowered or "track" in lowered:

@@ -21,6 +21,24 @@ def db():
 
 
 @pytest.fixture
+def frozen_event_clock(monkeypatch):
+    from datetime import datetime as RealDateTime
+    import server.services.whatsapp_service as whatsapp_service
+
+    fixed_now = RealDateTime(2026, 1, 1, tzinfo=timezone.utc)
+
+    class FrozenDateTime(RealDateTime):
+        @classmethod
+        def now(cls, tz=None):
+            if tz is None:
+                return fixed_now.replace(tzinfo=None)
+            return fixed_now.astimezone(tz)
+
+    monkeypatch.setattr(whatsapp_service, "datetime", FrozenDateTime)
+    return fixed_now
+
+
+@pytest.fixture
 def auth_citizen(db):
     """Create a linked/authorized citizen for WhatsApp testing with cleanup."""
     suffix = uuid.uuid4().hex[:8]
@@ -153,8 +171,12 @@ def test_interactive_list_selections(db, auth_citizen):
     res2 = WhatsAppService.handle_incoming_message(
         db, auth_citizen.phone_number, "interactive", text_body="MENU_GENERAL_COMPLAINT"
     )
-    assert res2["status"] == "awaiting_general_complaint"
+    assert res2["status"] == "awaiting_general_complaint_category"
+    assert "General Complaint" in res2["reply"]
+    db.refresh(auth_citizen)
+    assert auth_citizen.conversation_state == "GENERAL_COMPLAINT_CATEGORY"
     auth_citizen.conversation_state = "IDLE"
+    auth_citizen.pending_complaint_data = None
     db.commit()
 
     # 3. Vehicle tracking
@@ -255,9 +277,8 @@ def test_greeting_sends_chat_menu_and_quick_actions(db, auth_citizen, sent_messa
 
 def test_full_menu_button_sends_immediate_full_menu_with_quick_actions(db, auth_citizen, sent_messages):
     """
-    Clicking MENU_FULL_MENU immediately sends the complete 8-option numbered menu in one message
-    accompanied by the 3 primary quick action reply buttons.
-    It does NOT send an intermediate list or a secondary 'Menu उघडा' CTA.
+    Clicking MENU_FULL_MENU sends a Meta WhatsApp interactive list message containing
+    all eight municipal services with unique stable row IDs.
     """
     result = WhatsAppService.handle_incoming_message(
         db, auth_citizen.phone_number, "interactive", text_body="MENU_FULL_MENU"
@@ -267,13 +288,23 @@ def test_full_menu_button_sends_immediate_full_menu_with_quick_actions(db, auth_
     assert len(sent_messages) == 1
     msg = sent_messages[0]
     interactive = msg["interactive"]
-    assert interactive["type"] == "button"
-    assert len(interactive["action"]["buttons"]) == 3
-
-    button_ids = [b["reply"]["id"] for b in interactive["action"]["buttons"]]
-    assert "REPORT_WASTE" in button_ids
-    assert "GENERAL_COMPLAINT" in button_ids
-    assert "OPEN_FULL_MENU" in button_ids
+    assert interactive["type"] == "list"
+    sections = interactive["action"]["sections"]
+    assert len(sections) == 1
+    rows = sections[0]["rows"]
+    assert len(rows) == 8
+    row_ids = [r["id"] for r in rows]
+    assert len(set(row_ids)) == 8
+    assert row_ids == [
+        "MENU_REPORT_WASTE",
+        "MENU_GENERAL_COMPLAINT",
+        "MENU_VEHICLE_TRACKING",
+        "MENU_COLLECTION_SCHEDULE",
+        "MENU_ECO_WALLET",
+        "MENU_MY_COMPLAINTS",
+        "MENU_NOTICES",
+        "MENU_HELP_LANG",
+    ]
 
     body_text = interactive["body"]["text"]
     assert "EcoPulse AI — Municipal Services" in body_text
@@ -303,7 +334,7 @@ def test_numeric_compatibility_preserved(db, auth_citizen, sent_messages):
     """All numeric choices (1-8) continue dispatching to their handlers, option 7 is notices, 8 is help."""
     expected_statuses = [
         "awaiting_photo",
-        "awaiting_general_complaint",
+        "awaiting_general_complaint_category",
         "truck_unavailable",
         "schedule_unavailable",
         "wallet_info",
@@ -317,7 +348,10 @@ def test_numeric_compatibility_preserved(db, auth_citizen, sent_messages):
             db, auth_citizen.phone_number, "text", text_body=str(number)
         )
         assert result["status"] == expected_status
+        if expected_status == "awaiting_general_complaint_category":
+            assert "Please select your complaint category" in result["reply"]
         auth_citizen.conversation_state = "IDLE"
+        auth_citizen.pending_complaint_data = None
         db.commit()
 
     # Legacy option 9 maps to help
@@ -332,8 +366,8 @@ def test_numeric_compatibility_preserved(db, auth_citizen, sent_messages):
     [
         ("report", "awaiting_photo"),
         ("तक्रार नोंद", "awaiting_photo"),
-        ("general", "awaiting_general_complaint"),
-        ("सामान्य", "awaiting_general_complaint"),
+        ("general", "awaiting_general_complaint_category"),
+        ("सामान्य", "awaiting_general_complaint_category"),
         ("vehicle", "truck_unavailable"),
         ("घंटागाडी", "truck_unavailable"),
         ("schedule", "schedule_unavailable"),
@@ -575,7 +609,7 @@ def test_manual_address_fallback_for_waste_complaint(db, auth_citizen):
     assert c2.longitude is None
 
 
-def test_event_reporting_full_flow_success(db, auth_citizen, sent_messages):
+def test_event_reporting_full_flow_success(db, auth_citizen, sent_messages, frozen_event_clock):
     """Complete 5-step public event reporting workflow through confirmation and persistence."""
     from server.models.event_report import EventReport
 
@@ -630,7 +664,7 @@ def test_event_reporting_full_flow_success(db, auth_citizen, sent_messages):
         db, auth_citizen.phone_number, "interactive", text_body="EVENT_CONFIRM"
     )
     assert confirm_res["status"] == "event_created"
-    assert confirm_res["reference_id"].startswith(f"EVT-{datetime.now(timezone.utc).year}-")
+    assert confirm_res["reference_id"].startswith(f"EVT-{frozen_event_clock.year}-")
     db.refresh(auth_citizen)
     assert auth_citizen.conversation_state == "IDLE"
     assert auth_citizen.pending_complaint_data is None
@@ -686,7 +720,7 @@ def test_event_reporting_manual_address_fallback(db, auth_citizen):
     assert saved.longitude is None
 
 
-def test_event_reporting_date_validation(db, auth_citizen):
+def test_event_reporting_date_validation(db, auth_citizen, frozen_event_clock):
     """Test date validation rejects past dates, invalid formats, and nonsensical dates."""
     auth_citizen.conversation_state = "AWAITING_EVENT_DATE"
     auth_citizen.pending_complaint_data = json.dumps({"event_category": "WEDDING"})
@@ -784,10 +818,15 @@ def test_cross_state_isolation_event_vs_waste(db, auth_citizen):
     db.refresh(auth_citizen)
     assert auth_citizen.conversation_state == "AWAITING_EVENT_DATE"
 
-    # When in IDLE, sending a location pin without an image asks for photo
+    # When in IDLE, an unsolicited location pin must return unexpected_location without asking for a photo
+    from server.models.complaint import Complaint
+
     auth_citizen.conversation_state = "IDLE"
     auth_citizen.pending_complaint_data = None
     db.commit()
+    complaints_before = db.query(Complaint).filter(
+        Complaint.whatsapp_citizen_id == auth_citizen.id
+    ).count()
 
     idle_loc = WhatsAppService.handle_incoming_message(
         db,
@@ -796,9 +835,16 @@ def test_cross_state_isolation_event_vs_waste(db, auth_citizen):
         latitude=20.9042,
         longitude=74.7749
     )
-    assert idle_loc["status"] == "awaiting_photo"
+    assert idle_loc["status"] == "unexpected_location"
+    assert "No active location request" in idle_loc["reply"]
+    assert "photo" not in idle_loc["reply"].lower()
+    assert "फोटो" not in idle_loc["reply"]
     db.refresh(auth_citizen)
-    assert auth_citizen.conversation_state == "AWAITING_PHOTO"
+    assert auth_citizen.conversation_state == "IDLE"
+    assert auth_citizen.pending_complaint_data is None
+    assert db.query(Complaint).filter(
+        Complaint.whatsapp_citizen_id == auth_citizen.id
+    ).count() == complaints_before
 
 
 def test_conversation_recovery_after_restart(db, auth_citizen):
@@ -1275,12 +1321,14 @@ def test_primary_buttons_invoke_correct_workflows(db, auth_citizen):
     res = WhatsAppService.handle_incoming_message(
         db, auth_citizen.phone_number, "interactive", text_body="GENERAL_COMPLAINT"
     )
-    assert res["status"] == "awaiting_general_complaint"
+    assert res["status"] == "awaiting_general_complaint_category"
+    assert "Please select your complaint category" in res["reply"]
     db.refresh(auth_citizen)
-    assert auth_citizen.conversation_state == "AWAITING_GENERAL_COMPLAINT"
+    assert auth_citizen.conversation_state == "GENERAL_COMPLAINT_CATEGORY"
 
     # Reset state
     auth_citizen.conversation_state = "IDLE"
+    auth_citizen.pending_complaint_data = None
     db.commit()
 
     # OPEN_FULL_MENU
@@ -1417,9 +1465,8 @@ def test_normalized_greetings_use_consistent_welcome_handler(db, auth_citizen, s
 
 def test_open_full_menu_sends_immediate_full_menu_without_secondary_list_cta(db, auth_citizen, sent_messages):
     """
-    Selecting OPEN_FULL_MENU sends the complete 8-option numbered menu in one message directly.
-    It does NOT send an intermediate list or a secondary 'Menu उघडा' CTA.
-    Accompanied by the 3 primary quick action reply buttons.
+    Selecting OPEN_FULL_MENU sends a single Meta WhatsApp interactive list message
+    containing all 8 municipal services with unique row IDs.
     """
     res = WhatsAppService.handle_incoming_message(
         db, auth_citizen.phone_number, "interactive", text_body="OPEN_FULL_MENU"
@@ -1428,13 +1475,23 @@ def test_open_full_menu_sends_immediate_full_menu_without_secondary_list_cta(db,
     # Exactly one message sent
     assert len(sent_messages) == 1
     interactive = sent_messages[0]["interactive"]
-    assert interactive["type"] == "button"
-    assert len(interactive["action"]["buttons"]) == 3
-
-    button_ids = [b["reply"]["id"] for b in interactive["action"]["buttons"]]
-    assert "REPORT_WASTE" in button_ids
-    assert "GENERAL_COMPLAINT" in button_ids
-    assert "OPEN_FULL_MENU" in button_ids
+    assert interactive["type"] == "list"
+    sections = interactive["action"]["sections"]
+    assert len(sections) == 1
+    rows = sections[0]["rows"]
+    assert len(rows) == 8
+    row_ids = [r["id"] for r in rows]
+    assert len(set(row_ids)) == 8
+    assert row_ids == [
+        "MENU_REPORT_WASTE",
+        "MENU_GENERAL_COMPLAINT",
+        "MENU_VEHICLE_TRACKING",
+        "MENU_COLLECTION_SCHEDULE",
+        "MENU_ECO_WALLET",
+        "MENU_MY_COMPLAINTS",
+        "MENU_NOTICES",
+        "MENU_HELP_LANG",
+    ]
 
     body_text = interactive["body"]["text"]
     assert "EcoPulse AI — Municipal Services" in body_text
@@ -1447,12 +1504,11 @@ def test_open_full_menu_sends_immediate_full_menu_without_secondary_list_cta(db,
     assert "7. 🏆 Municipal Notices" in body_text
     assert "8. ❓ Help & Language" in body_text
     assert "Quick actions / झटपट सेवा" in body_text
-    assert "मेनू उघडा" not in str(interactive)
 
 
 def test_repeated_open_full_menu_clicks_prevent_recursion_and_duplicates(db, auth_citizen, sent_messages):
     """
-    Repeated clicks on OPEN_FULL_MENU send exactly one message per invocation.
+    Repeated clicks on OPEN_FULL_MENU send exactly one interactive list message per invocation.
     Never produces recursive handlers or duplicate messages.
     """
     # First click
@@ -1461,6 +1517,7 @@ def test_repeated_open_full_menu_clicks_prevent_recursion_and_duplicates(db, aut
     )
     assert res1["status"] == "full_menu_presented"
     assert len(sent_messages) == 1
+    assert sent_messages[0]["interactive"]["type"] == "list"
 
     # Second click
     sent_messages.clear()
@@ -1469,12 +1526,13 @@ def test_repeated_open_full_menu_clicks_prevent_recursion_and_duplicates(db, aut
     )
     assert res2["status"] == "full_menu_presented"
     assert len(sent_messages) == 1
-    assert sent_messages[0]["interactive"]["type"] == "button"
+    assert sent_messages[0]["interactive"]["type"] == "list"
+    assert len(sent_messages[0]["interactive"]["action"]["sections"][0]["rows"]) == 8
 
 
 @pytest.mark.parametrize("option_num,expected_status", [
     ("1", "awaiting_photo"),
-    ("2", "awaiting_general_complaint"),
+    ("2", "awaiting_general_complaint_category"),
     ("3", "truck_unavailable"),
     ("4", "schedule_unavailable"),
     ("5", "wallet_info"),
@@ -1500,7 +1558,7 @@ def test_all_eight_numbered_replies_route_to_intended_workflows(db, auth_citizen
 def test_marathi_full_menu_localization_and_quick_action_buttons(db, auth_citizen, sent_messages):
     """
     When Marathi preferred language is set, OPEN_FULL_MENU delivers bilingual Marathi-first
-    heading, greeting, all 8 numbered services, and localized Marathi button titles.
+    heading, greeting, all 8 numbered services, and localized Marathi interactive list labels.
     """
     auth_citizen.preferred_language = "mr"
     auth_citizen.conversation_state = "IDLE"
@@ -1512,15 +1570,13 @@ def test_marathi_full_menu_localization_and_quick_action_buttons(db, auth_citize
     assert res["status"] == "full_menu_presented"
     assert len(sent_messages) == 1
     interactive = sent_messages[0]["interactive"]
-    assert interactive["type"] == "button"
-
-    # Button titles in Marathi ≤ 20 chars
-    button_titles = [b["reply"]["title"] for b in interactive["action"]["buttons"]]
-    assert any("कचरा" in t for t in button_titles)
-    assert any("तक्रार" in t for t in button_titles)
-    assert any("मेनू" in t for t in button_titles)
-    for t in button_titles:
-        assert len(t) <= 20
+    assert interactive["type"] == "list"
+    assert interactive["action"]["button"] == "मेनू उघडा"
+    assert len(interactive["action"]["button"]) <= 20
+    assert interactive["footer"]["text"] == "धुळे महानगरपालिका"
+    rows = interactive["action"]["sections"][0]["rows"]
+    assert len(rows) == 8
+    assert len({r["id"] for r in rows}) == 8
 
     body_text = interactive["body"]["text"]
     assert "EcoPulse AI — नागरी सेवा" in body_text

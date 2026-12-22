@@ -728,8 +728,8 @@ def test_language_button_not_sent_to_gemini(db, sent_messages):
 
 def test_full_menu_sends_all_eight_options(db, sent_messages):
     """
-    OPEN_FULL_MENU sends a single message containing all 8 numbered options
-    and the 3 primary quick action buttons.
+    OPEN_FULL_MENU sends a single Meta WhatsApp interactive list message
+    containing all 8 numbered options with unique stable row IDs.
     """
     citizen, user = _make_new_citizen(
         db, preferred_language="en", conversation_state="IDLE"
@@ -743,10 +743,24 @@ def test_full_menu_sends_all_eight_options(db, sent_messages):
         body = sent_messages[0]["message_text"]
         for i in range(1, 9):
             assert f"{i}." in body, f"Option {i} missing from full menu body"
-        button_ids = [b["reply"]["id"] for b in sent_messages[0]["interactive"]["action"]["buttons"]]
-        assert "REPORT_WASTE" in button_ids
-        assert "GENERAL_COMPLAINT" in button_ids
-        assert "OPEN_FULL_MENU" in button_ids
+        interactive = sent_messages[0]["interactive"]
+        assert interactive["type"] == "list"
+        sections = interactive["action"]["sections"]
+        assert len(sections) == 1
+        rows = sections[0]["rows"]
+        assert len(rows) == 8
+        row_ids = [r["id"] for r in rows]
+        assert len(set(row_ids)) == 8
+        assert row_ids == [
+            "MENU_REPORT_WASTE",
+            "MENU_GENERAL_COMPLAINT",
+            "MENU_VEHICLE_TRACKING",
+            "MENU_COLLECTION_SCHEDULE",
+            "MENU_ECO_WALLET",
+            "MENU_MY_COMPLAINTS",
+            "MENU_NOTICES",
+            "MENU_HELP_LANG",
+        ]
     finally:
         _cleanup(db, citizen, user)
 
@@ -774,9 +788,12 @@ def test_report_waste_and_general_complaint_remain_functional(db, sent_messages)
         res2 = WhatsAppService.handle_incoming_message(
             db, citizen.phone_number, "interactive", text_body="GENERAL_COMPLAINT"
         )
-        assert res2["status"] == "awaiting_general_complaint"
+        assert res2["status"] == "awaiting_general_complaint_category"
+        assert "Please select your complaint category" in res2["reply"]
         db.refresh(citizen)
-        assert citizen.conversation_state == "AWAITING_GENERAL_COMPLAINT"
+        assert citizen.conversation_state == "GENERAL_COMPLAINT_CATEGORY"
+        assert sent_messages[-1]["interactive"]["type"] == "list"
+        assert len(sent_messages[-1]["interactive"]["action"]["sections"][0]["rows"]) == 5
     finally:
         _cleanup(db, citizen, user)
 
