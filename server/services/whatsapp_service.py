@@ -51,6 +51,12 @@ _GENERAL_COMPLAINT_CATEGORY_MAP = {
     cat_id: {"id": cat_id, "label": label, "short_title": short_title, "mr_label": mr_label, "number": num}
     for cat_id, label, short_title, mr_label, num in _GENERAL_COMPLAINT_CATEGORIES
 }
+_GENERAL_COMPLAINT_DEFAULT_DESCRIPTIONS = {
+    "GARBAGE_NOT_COLLECTED": "Garbage not collected at the reported location.",
+    "STREET_LIGHT": "Street light issue reported at the location.",
+    "POTHOLE": "Pothole or damaged road reported at the location.",
+    "DRAINAGE_SANITATION": "Drainage or sanitation issue reported at the location.",
+}
 _GENERAL_COMPLAINT_STATES = {
     "GENERAL_COMPLAINT_CATEGORY",
     "GENERAL_COMPLAINT_DESCRIPTION",
@@ -611,14 +617,15 @@ class WhatsAppService:
         button_label = "श्रेणी निवडा" if is_mr else "Select Category"
         section_title = "तक्रार प्रकार" if is_mr else "Complaint Categories"
 
-        rows = [
-            {
+        rows = []
+        for cat_id, label, short_title, mr_label, _ in _GENERAL_COMPLAINT_CATEGORIES:
+            row = {
                 "id": f"GC_CAT_{cat_id}",
                 "title": short_title[:24],
-                "description": (f"{label} / {mr_label}" if is_mr else label)[:72],
             }
-            for cat_id, label, short_title, mr_label, _ in _GENERAL_COMPLAINT_CATEGORIES
-        ]
+            if is_mr and mr_label and mr_label != short_title[:24]:
+                row["description"] = mr_label[:72]
+            rows.append(row)
 
         body = (body_text or "").strip() or (
             "कृपया तक्रारीचा प्रकार निवडा. / Please select your complaint category:"
@@ -1386,17 +1393,32 @@ class WhatsAppService:
                 else None
             )
             if selected_cat:
-                pending = {"flow": "general_complaint", "category_id": selected_cat["id"], "category_label": selected_cat["label"]}
-                citizen.conversation_state = "GENERAL_COMPLAINT_DESCRIPTION"
+                pending = {
+                    "flow": "general_complaint",
+                    "category_id": selected_cat["id"],
+                    "category_label": selected_cat["label"],
+                }
+                if selected_cat["id"] == "OTHER":
+                    citizen.conversation_state = "GENERAL_COMPLAINT_DESCRIPTION"
+                    citizen.pending_complaint_data = json.dumps(pending)
+                    db.commit()
+                    reply = strings["general_complaint_other_description_prompt"]
+                    WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                    return {
+                        "status": "awaiting_general_complaint_description",
+                        "reply": reply,
+                        "category_id": selected_cat["id"],
+                        "category": selected_cat["label"],
+                    }
+
+                pending["description"] = _GENERAL_COMPLAINT_DEFAULT_DESCRIPTIONS[selected_cat["id"]]
+                citizen.conversation_state = "GENERAL_COMPLAINT_LOCATION"
                 citizen.pending_complaint_data = json.dumps(pending)
                 db.commit()
-                if selected_cat["id"] == "OTHER":
-                    reply = strings["general_complaint_other_description_prompt"]
-                else:
-                    reply = strings["general_complaint_description_prompt"]
-                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                reply = strings["general_complaint_location_prompt"]
+                WhatsAppService.send_meta_location_request(citizen.phone_number, reply)
                 return {
-                    "status": "awaiting_general_complaint_description",
+                    "status": "awaiting_general_complaint_location",
                     "reply": reply,
                     "category_id": selected_cat["id"],
                     "category": selected_cat["label"],
