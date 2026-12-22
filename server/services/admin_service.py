@@ -437,3 +437,57 @@ class AdminService:
             )
             for u in users
         ]
+
+    # ── Event Reports ─────────────────────────────────────────────────────
+    @staticmethod
+    def get_event_reports(db: Session):
+        from server.models.event_report import EventReport
+        from server.models.whatsapp_session import WhatsAppCitizen
+        from server.schemas.admin import EventReportAdminResponse
+
+        events = db.query(EventReport).order_by(EventReport.created_at.desc()).all()
+        results = []
+        for ev in events:
+            wa_citizen = db.query(WhatsAppCitizen).filter(WhatsAppCitizen.id == ev.whatsapp_citizen_id).first()
+            user = db.query(User).filter(User.id == ev.citizen_id).first() if ev.citizen_id else None
+            citizen_name = (
+                (user.full_name if user and user.full_name else None)
+                or (wa_citizen.full_name if wa_citizen and wa_citizen.full_name else None)
+                or "WhatsApp Citizen"
+            )
+            contact_phone = (
+                (user.phone if user and user.phone else None)
+                or (wa_citizen.phone_number if wa_citizen else None)
+            )
+            results.append(
+                EventReportAdminResponse(
+                    id=ev.id,
+                    reference_id=ev.reference_id,
+                    citizen_id=ev.citizen_id,
+                    whatsapp_citizen_id=ev.whatsapp_citizen_id,
+                    citizen_name=citizen_name,
+                    contact_phone=contact_phone,
+                    category=ev.category,
+                    event_date=ev.event_date.isoformat() if ev.event_date else "",
+                    event_time=ev.event_time,
+                    event_start_time=ev.event_start_time or ev.event_time,
+                    event_end_time=ev.event_end_time,
+                    cleaning_required=ev.cleaning_required,
+                    location_address=ev.location_address,
+                    maps_link=ev.maps_link,
+                    status=ev.status,
+                    created_at=ev.created_at,
+                )
+            )
+        return results
+
+    @staticmethod
+    def update_event_report_status(db: Session, event_id: int, new_status: str):
+        from server.models.event_report import EventReport
+        ev = db.query(EventReport).filter(EventReport.id == event_id).first()
+        if not ev:
+            return None
+        ev.status = new_status
+        db.commit()
+        db.refresh(ev)
+        return ev

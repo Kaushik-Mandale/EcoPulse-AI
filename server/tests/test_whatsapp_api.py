@@ -74,18 +74,18 @@ def test_qr_code_authorization():
 def test_authorized_dashboard_navigation():
     test_phone = "919988776655"
 
-    # 1. Track complaints (Option 6 in 9-option menu)
+    # 1. Track complaints (Option 7 in 9-option menu)
     res_track = client.post(
         "/api/whatsapp/simulate-incoming",
-        json={"phone": test_phone, "message": "6", "type": "text"}
+        json={"phone": test_phone, "message": "7", "type": "text"}
     )
     assert res_track.status_code == 200
     assert res_track.json()["status"] == "track_complaints"
 
-    # 2. Eco Wallet (Option 5 in 9-option menu)
+    # 2. Eco Wallet (Option 6 in 9-option menu)
     res_wallet = client.post(
         "/api/whatsapp/simulate-incoming",
-        json={"phone": test_phone, "message": "5", "type": "text"}
+        json={"phone": test_phone, "message": "6", "type": "text"}
     )
     assert res_wallet.status_code == 200
     assert res_wallet.json()["status"] == "wallet_info"
@@ -291,7 +291,7 @@ def test_whatsapp_tracking_only_returns_the_current_household_complaints(monkeyp
             db=db,
             sender_phone=phone,
             message_type="text",
-            text_body="6",
+            text_body="7",
         )
         assert result["status"] == "track_complaints"
         assert own_ticket in sent[-1]

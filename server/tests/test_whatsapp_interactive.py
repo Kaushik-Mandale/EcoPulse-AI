@@ -113,12 +113,13 @@ def test_build_main_menu_interactive_spec_compliance():
         assert len(sections[0]["title"]) <= 24
 
         rows = sections[0]["rows"]
-        assert len(rows) == 8  # exactly 8 options (Leaderboard removed)
+        assert len(rows) == 9
 
         expected_ids = {
             "MENU_REPORT_WASTE",
             "MENU_GENERAL_COMPLAINT",
             "MENU_VEHICLE_TRACKING",
+            "MENU_EVENT_REGISTRATION",
             "MENU_COLLECTION_SCHEDULE",
             "MENU_ECO_WALLET",
             "MENU_MY_COMPLAINTS",
@@ -263,7 +264,7 @@ def test_greeting_sends_chat_menu_and_quick_actions(db, auth_citizen, sent_messa
     assert "EcoPulse AI" in msg["message_text"]
     assert "Unrecognized option" not in msg["message_text"]
     assert "1. 🗑️ Report Waste" in msg["message_text"]
-    assert "8. ❓ Help & Language" in msg["message_text"]
+    assert "9. ❓ Help & Language" in msg["message_text"]
 
     interactive = msg["interactive"]
     assert interactive["type"] == "button"
@@ -292,13 +293,14 @@ def test_full_menu_button_sends_immediate_full_menu_with_quick_actions(db, auth_
     sections = interactive["action"]["sections"]
     assert len(sections) == 1
     rows = sections[0]["rows"]
-    assert len(rows) == 8
+    assert len(rows) == 9
     row_ids = [r["id"] for r in rows]
-    assert len(set(row_ids)) == 8
+    assert len(set(row_ids)) == 9
     assert row_ids == [
         "MENU_REPORT_WASTE",
         "MENU_GENERAL_COMPLAINT",
         "MENU_VEHICLE_TRACKING",
+        "MENU_EVENT_REGISTRATION",
         "MENU_COLLECTION_SCHEDULE",
         "MENU_ECO_WALLET",
         "MENU_MY_COMPLAINTS",
@@ -329,6 +331,7 @@ def test_numeric_compatibility_preserved(db, auth_citizen, sent_messages):
         "awaiting_photo",
         "awaiting_general_complaint_category",
         "truck_unavailable",
+        "event_flow_launched",
         "schedule_unavailable",
         "wallet_info",
         "track_complaints",
@@ -1472,13 +1475,14 @@ def test_open_full_menu_sends_immediate_full_menu_without_secondary_list_cta(db,
     sections = interactive["action"]["sections"]
     assert len(sections) == 1
     rows = sections[0]["rows"]
-    assert len(rows) == 8
+    assert len(rows) == 9
     row_ids = [r["id"] for r in rows]
-    assert len(set(row_ids)) == 8
+    assert len(set(row_ids)) == 9
     assert row_ids == [
         "MENU_REPORT_WASTE",
         "MENU_GENERAL_COMPLAINT",
         "MENU_VEHICLE_TRACKING",
+        "MENU_EVENT_REGISTRATION",
         "MENU_COLLECTION_SCHEDULE",
         "MENU_ECO_WALLET",
         "MENU_MY_COMPLAINTS",
@@ -1515,18 +1519,19 @@ def test_repeated_open_full_menu_clicks_prevent_recursion_and_duplicates(db, aut
     assert res2["status"] == "full_menu_presented"
     assert len(sent_messages) == 1
     assert sent_messages[0]["interactive"]["type"] == "list"
-    assert len(sent_messages[0]["interactive"]["action"]["sections"][0]["rows"]) == 8
+    assert len(sent_messages[0]["interactive"]["action"]["sections"][0]["rows"]) == 9
 
 
 @pytest.mark.parametrize("option_num,expected_status", [
     ("1", "awaiting_photo"),
     ("2", "awaiting_general_complaint_category"),
     ("3", "truck_unavailable"),
-    ("4", "schedule_unavailable"),
-    ("5", "wallet_info"),
-    ("6", "track_complaints"),
-    ("7", "notices_unavailable"),
-    ("8", "help"),
+    ("4", "event_flow_launched"),
+    ("5", "schedule_unavailable"),
+    ("6", "wallet_info"),
+    ("7", "track_complaints"),
+    ("8", "notices_unavailable"),
+    ("9", "help"),
 ])
 def test_all_eight_numbered_replies_route_to_intended_workflows(db, auth_citizen, sent_messages, option_num, expected_status):
     """
@@ -1563,8 +1568,8 @@ def test_marathi_full_menu_localization_and_quick_action_buttons(db, auth_citize
     assert len(interactive["action"]["button"]) <= 20
     assert interactive["footer"]["text"] == "धुळे महानगरपालिका"
     rows = interactive["action"]["sections"][0]["rows"]
-    assert len(rows) == 8
-    assert len({r["id"] for r in rows}) == 8
+    assert len(rows) == 9
+    assert len({r["id"] for r in rows}) == 9
 
     body_text = interactive["body"]["text"]
     assert "इकोपल्स AI — धुळे महानगरपालिका" in body_text

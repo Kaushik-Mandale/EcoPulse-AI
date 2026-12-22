@@ -346,6 +346,11 @@ class WhatsAppService:
                 "description": "घंटागाडी ट्रॅकिंग / Vehicle tracking"[:72]
             },
             {
+                "id": "MENU_EVENT_REGISTRATION",
+                "title": "🎉 कार्यक्रम / Event Reg"[:24],
+                "description": "कार्यक्रम नोंदणी / Event Registration"[:72]
+            },
+            {
                 "id": "MENU_COLLECTION_SCHEDULE",
                 "title": "📅 वेळापत्रक / Schedule"[:24],
                 "description": "संकलन वेळापत्रक / Collection schedule"[:72]
@@ -469,28 +474,30 @@ class WhatsAppService:
             else "Please select a service / कृपया खालीलपैकी सेवा निवडा:"
         )
 
-        # 4. Numbered 1-8 Services
+        # 4. Numbered 1-9 Services
         if is_mr:
             services = (
                 "1. 🗑️ कचरा नोंदवा / Report Waste\n"
                 "2. ⚠️ सामान्य तक्रार / General Complaint\n"
                 "3. 🚛 घंटागाडी ट्रॅकिंग / Garbage Vehicle Tracking\n"
-                "4. 🗓️ संकलन वेळापत्रक / Collection Schedule\n"
-                "5. 🪙 इको-वॉलेट आणि रिवॉर्ड्स / EcoWallet & Rewards\n"
-                "6. 📋 माझ्या तक्रारी / My Complaints\n"
-                "7. 🏆 महापालिका सूचना / Municipal Notices\n"
-                "8. ❓ मदत आणि भाषा / Help & Language"
+                "4. 🎉 कार्यक्रम नोंदणी / Event Registration\n"
+                "5. 🗓️ संकलन वेळापत्रक / Collection Schedule\n"
+                "6. 🪙 इको-वॉलेट आणि रिवॉर्ड्स / EcoWallet & Rewards\n"
+                "7. 📋 माझ्या तक्रारी / My Complaints\n"
+                "8. 🏆 महापालिका सूचना / Municipal Notices\n"
+                "9. ❓ मदत आणि भाषा / Help & Language"
             )
         else:
             services = (
                 "1. 🗑️ Report Waste / कचरा नोंदवा\n"
                 "2. ⚠️ General Complaint / सामान्य तक्रार\n"
                 "3. 🚛 Garbage Vehicle Tracking / घंटागाडी ट्रॅकिंग\n"
-                "4. 🗓️ Collection Schedule / संकलन वेळापत्रक\n"
-                "5. 🪙 EcoWallet & Rewards / इको-वॉलेट आणि रिवॉर्ड्स\n"
-                "6. 📋 My Complaints / माझ्या तक्रारी\n"
-                "7. 🏆 Municipal Notices / महापालिका सूचना\n"
-                "8. ❓ Help & Language / मदत आणि भाषा"
+                "4. 🎉 Event Registration / कार्यक्रम नोंदणी\n"
+                "5. 🗓️ Collection Schedule / संकलन वेळापत्रक\n"
+                "6. 🪙 EcoWallet & Rewards / इको-वॉलेट आणि रिवॉर्ड्स\n"
+                "7. 📋 My Complaints / माझ्या तक्रारी\n"
+                "8. 🏆 Municipal Notices / महापालिका सूचना\n"
+                "9. ❓ Help & Language / मदत आणि भाषा"
             )
 
         # 5. Quick actions section
@@ -646,6 +653,295 @@ class WhatsAppService:
                 ],
             },
         }
+
+    @staticmethod
+    def generate_event_flow_token(citizen: WhatsAppCitizen, flow_id: Optional[str] = None) -> tuple[str, str]:
+        """Generate an unpredictable single-use Flow token and its SHA-256 hash."""
+        target_flow_id = (flow_id or config.WHATSAPP_EVENT_FLOW_ID or "").strip()
+        nonce = secrets.token_urlsafe(24)
+        token = f"evf_{citizen.id}_{nonce}"
+        token_hash = hashlib.sha256(f"{citizen.id}:{target_flow_id}:{token}".encode("utf-8")).hexdigest()
+        return token, token_hash
+
+    @staticmethod
+    def build_event_registration_flow_interactive(
+        flow_token: str,
+        lang: str = "mr",
+        flow_id: Optional[str] = None,
+    ) -> dict:
+        """Construct a native Meta WhatsApp Flow launcher payload for Event Registration."""
+        is_mr = (lang or "mr").lower() == "mr"
+        target_flow_id = (flow_id or config.WHATSAPP_EVENT_FLOW_ID or "").strip()
+        cta = (config.WHATSAPP_EVENT_FLOW_CTA or "Register Event").strip()[:20]
+        screen = (config.WHATSAPP_EVENT_FLOW_INITIAL_SCREEN or "EVENT_REGISTRATION").strip()
+        version = (config.WHATSAPP_EVENT_FLOW_MESSAGE_VERSION or "3").strip()
+        body_text = (
+            "🎉 *कार्यक्रम नोंदणी / Event Registration*\n\n"
+            "कृपया खालील बटणावर क्लिक करून कार्यक्रमाचा तपशील भरा."
+            if is_mr
+            else "🎉 *Event Registration / कार्यक्रम नोंदणी*\n\n"
+            "Tap the button below to open the event registration form."
+        )
+        parameters: dict = {
+            "flow_message_version": version,
+            "flow_token": flow_token,
+            "flow_id": target_flow_id,
+            "flow_cta": cta,
+            "flow_action": "navigate",
+            "flow_action_payload": {
+                "screen": screen,
+            },
+        }
+        mode = (config.WHATSAPP_EVENT_FLOW_MODE or "").strip().lower()
+        if mode in {"draft", "published"}:
+            parameters["mode"] = mode
+
+        return {
+            "type": "flow",
+            "header": {"type": "text", "text": "EcoPulse AI — Event Registration"[:60]},
+            "body": {"text": body_text[:1024]},
+            "footer": {"text": ("धुळे महानगरपालिका" if is_mr else "Dhule Municipal Corporation")[:60]},
+            "action": {
+                "name": "flow",
+                "parameters": parameters,
+            },
+        }
+
+    @staticmethod
+    def _parse_flow_event_date(raw_date: str) -> tuple[bool, Optional[date], Optional[str]]:
+        """Accept YYYY-MM-DD (Meta Flow DatePicker) or DD/MM/YYYY and reject past dates."""
+        cleaned = (raw_date or "").strip()
+        if not cleaned:
+            return False, None, "Event date is required."
+        parsed = None
+        if re.match(r"^\d{4}-\d{2}-\d{2}$", cleaned):
+            try:
+                parsed = datetime.strptime(cleaned, "%Y-%m-%d").date()
+            except ValueError:
+                return False, None, "Invalid event date."
+        else:
+            return WhatsAppService.parse_and_validate_event_date(cleaned)
+        if parsed < datetime.now(timezone.utc).date():
+            return False, None, "Event date cannot be in the past."
+        return True, parsed, None
+
+    @staticmethod
+    def _handle_event_flow_submission(
+        db: Session,
+        citizen: WhatsAppCitizen,
+        response_json_str: str,
+        message_id: Optional[str],
+        lang: str,
+    ) -> dict:
+        """Validate and persist a Meta WhatsApp Flow nfm_reply for Event Registration."""
+        is_mr = (lang or "mr").lower() == "mr"
+        # Idempotency check by source_message_id before any mutation
+        if message_id:
+            existing_evt = db.query(EventReport).filter(
+                EventReport.source_message_id == message_id
+            ).first()
+            if existing_evt:
+                reply = (
+                    f"✅ *कार्यक्रम आधीच नोंदवला गेला आहे!*\n\n"
+                    f"🎫 संदर्भ क्र.: *{existing_evt.reference_id}*\n"
+                    f"🎉 प्रकार: {existing_evt.category}\n"
+                    f"📅 तारीख: {existing_evt.event_date.strftime('%d/%m/%Y')}\n"
+                    f"⏰ वेळ: {existing_evt.event_time}\n"
+                    f"📌 स्थिती: *Pending Approval*"
+                    if is_mr
+                    else f"✅ *Event Already Registered!*\n\n"
+                    f"🎫 Reference ID: *{existing_evt.reference_id}*\n"
+                    f"🎉 Event Type: {existing_evt.category}\n"
+                    f"📅 Date: {existing_evt.event_date.strftime('%d/%m/%Y')}\n"
+                    f"⏰ Time: {existing_evt.event_time}\n"
+                    f"📌 Status: *Pending Approval*"
+                )
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                return {
+                    "status": "event_created",
+                    "reference_id": existing_evt.reference_id,
+                    "reply": reply,
+                    "recovered": True,
+                }
+
+        try:
+            payload = json.loads(response_json_str or "{}")
+            if not isinstance(payload, dict):
+                raise ValueError("Flow payload must be an object")
+        except (ValueError, TypeError):
+            reply = (
+                "⚠️ अवैध कार्यक्रम फॉर्म डेटा प्राप्त झाला. कृपया पुन्हा प्रयत्न करा."
+                if is_mr
+                else "⚠️ Invalid event form submission received. Please try again."
+            )
+            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+            return {"status": "invalid_event_flow", "reply": reply}
+
+        # Validate unpredictable Flow token bound to this citizen and flow ID
+        submitted_token = str(payload.get("flow_token") or "").strip()
+        pending = {}
+        try:
+            pending = json.loads(citizen.pending_complaint_data or "{}")
+            if not isinstance(pending, dict):
+                pending = {}
+        except (ValueError, TypeError):
+            pending = {}
+
+        expected_flow_id = (config.WHATSAPP_EVENT_FLOW_ID or "").strip()
+        stored_hash = pending.get("flow_token_hash")
+        stored_flow_id = pending.get("flow_id")
+        token_valid = False
+        if (
+            submitted_token
+            and stored_hash
+            and pending.get("flow") == "event_flow"
+            and stored_flow_id == expected_flow_id
+        ):
+            computed_hash = hashlib.sha256(
+                f"{citizen.id}:{expected_flow_id}:{submitted_token}".encode("utf-8")
+            ).hexdigest()
+            token_valid = secrets.compare_digest(computed_hash, str(stored_hash))
+
+        if not token_valid:
+            logger.warning("[WHATSAPP FLOW] Rejected event registration submission with invalid or unbound token.")
+            reply = (
+                "⚠️ कार्यक्रम फॉर्मची पडताळणी अयशस्वी झाली. कृपया मेनूमधून पुन्हा Event Registration निवडा."
+                if is_mr
+                else "⚠️ Event registration session is invalid or expired. Please select Event Registration from the menu again."
+            )
+            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+            return {"status": "invalid_flow_token", "reply": reply}
+
+        # Note: intentionally ignore any phone field inside payload; identity comes solely from webhook sender.
+        raw_category = str(
+            payload.get("event_category") or payload.get("event_type") or payload.get("category") or ""
+        ).strip()
+        raw_date = str(payload.get("event_date") or payload.get("date") or "").strip()
+        raw_start = str(
+            payload.get("event_start_time") or payload.get("start_time") or payload.get("event_time") or ""
+        ).strip()
+        raw_end = str(payload.get("event_end_time") or payload.get("end_time") or "").strip()
+        raw_cleaning = payload.get("cleaning_required")
+        raw_location_val = (
+            payload.get("location_address")
+            if payload.get("location_address") is not None
+            else (payload.get("venue") if payload.get("venue") is not None else payload.get("location"))
+        )
+        raw_location = str(raw_location_val).strip() if raw_location_val is not None else ""
+        raw_maps_val = payload.get("maps_link")
+        raw_maps_link = str(raw_maps_val).strip() if raw_maps_val is not None else ""
+
+        errors = []
+        if not raw_category:
+            errors.append("event category")
+        date_ok, parsed_date, date_err = WhatsAppService._parse_flow_event_date(raw_date)
+        if not date_ok:
+            errors.append(date_err or "event date")
+        start_ok, parsed_start, start_err = WhatsAppService.parse_and_validate_event_time(raw_start)
+        if not start_ok:
+            errors.append(start_err or "start time")
+        parsed_end = None
+        if raw_end:
+            end_ok, parsed_end, end_err = WhatsAppService.parse_and_validate_event_time(raw_end)
+            if not end_ok:
+                errors.append(end_err or "end time")
+        if not raw_location:
+            errors.append("event venue/location address")
+
+        maps_link_val = None
+        if raw_maps_link:
+            if len(raw_maps_link) > 512:
+                errors.append("maps link must be 512 characters or fewer")
+            else:
+                try:
+                    parsed_url = urlsplit(raw_maps_link)
+                    if (
+                        parsed_url.scheme.lower() not in {"http", "https"}
+                        or not parsed_url.netloc
+                        or any(ch.isspace() for ch in raw_maps_link)
+                    ):
+                        errors.append("valid http/https maps link")
+                    else:
+                        maps_link_val = raw_maps_link
+                except ValueError:
+                    errors.append("valid http/https maps link")
+
+        if errors:
+            reply = (
+                f"⚠️ कृपया वैध माहिती भरा ({', '.join(errors)}). कृपया पुन्हा प्रयत्न करा."
+                if is_mr
+                else f"⚠️ Please provide valid event details ({', '.join(errors)}). Please submit again."
+            )
+            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+            return {"status": "invalid_event_flow", "reply": reply}
+
+        cleaning_val = None
+        if raw_cleaning is not None and str(raw_cleaning).strip() != "":
+            cleaning_val = str(raw_cleaning).strip()[:40]
+
+        ref_id = _generate_event_reference_id()
+        try:
+            new_evt = EventReport(
+                reference_id=ref_id,
+                source_message_id=message_id,
+                citizen_id=citizen.user_id,
+                whatsapp_citizen_id=citizen.id,
+                category=raw_category[:80],
+                event_date=parsed_date,
+                event_time=parsed_start[:8],
+                event_start_time=parsed_start[:16],
+                event_end_time=(parsed_end[:16] if parsed_end else None),
+                cleaning_required=cleaning_val,
+                location_address=raw_location[:512],
+                maps_link=maps_link_val,
+                latitude=None,
+                longitude=None,
+                status="pending_approval",
+            )
+            db.add(new_evt)
+            citizen.conversation_state = "IDLE"
+            citizen.pending_complaint_data = None
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            existing_evt = (
+                db.query(EventReport).filter(EventReport.source_message_id == message_id).first()
+                if message_id else None
+            )
+            if existing_evt:
+                return {
+                    "status": "event_created",
+                    "reference_id": existing_evt.reference_id,
+                    "recovered": True,
+                }
+            reply = (
+                "⚠️ कार्यक्रम नोंदणी जतन करताना त्रुटी आली. कृपया पुन्हा प्रयत्न करा."
+                if is_mr
+                else "⚠️ Could not save your event registration. Please try again."
+            )
+            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+            return {"status": "event_flow_error", "reply": reply}
+
+        time_display = f"{parsed_start} – {parsed_end}" if parsed_end else parsed_start
+        reply = (
+            f"✅ *कार्यक्रम यशस्वीरित्या नोंदवला गेला!*\n\n"
+            f"🎫 संदर्भ क्र. (Reference ID): *{ref_id}*\n"
+            f"🎉 प्रकार: {new_evt.category}\n"
+            f"📅 तारीख: {parsed_date.strftime('%d/%m/%Y')}\n"
+            f"⏰ वेळ: {time_display}\n"
+            f"📌 स्थिती: *Pending Approval*\n\n"
+            f"महानगरपालिका पथक आपल्या नोंदणीचे पुनरावलोकन करेल. धन्यवाद!"
+            if is_mr
+            else f"✅ *Event Registered Successfully!*\n\n"
+            f"🎫 Reference ID: *{ref_id}*\n"
+            f"🎉 Event Type: {new_evt.category}\n"
+            f"📅 Date: {parsed_date.strftime('%d/%m/%Y')}\n"
+            f"⏰ Time: {time_display}\n"
+            f"📌 Status: *Pending Approval*\n\n"
+            f"Our municipal team will review your registration. Thank you!"
+        )
+        WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+        return {"status": "event_created", "reference_id": ref_id, "reply": reply}
 
     @staticmethod
     def resolve_general_complaint_category(text: str) -> Optional[dict]:
@@ -1040,7 +1336,8 @@ class WhatsAppService:
         longitude: float = None,
         location_name: Optional[str] = None,
         location_address: Optional[str] = None,
-        message_id: str = None
+        message_id: str = None,
+        interactive_subtype: Optional[str] = None,
     ) -> dict:
         """
         Processes inbound messages from WhatsApp citizens.
@@ -1268,6 +1565,18 @@ class WhatsAppService:
             WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
             return {"status": "not_linked", "reply": reply}
 
+        # ----------------------------------------------------------------
+        # META WHATSAPP FLOW SUBMISSION (interactive.nfm_reply)
+        # ----------------------------------------------------------------
+        if message_type == "interactive" and interactive_subtype == "nfm_reply":
+            return WhatsAppService._handle_event_flow_submission(
+                db=db,
+                citizen=citizen,
+                response_json_str=clean_text,
+                message_id=message_id,
+                lang=lang,
+            )
+
         _normalized_cmd = re.sub(r'\s+', ' ', (clean_text or "")).strip()
         _normalized_upper = _normalized_cmd.upper()
         _normalized_title = re.sub(r'^[^\w\u0900-\u097F]+', '', _normalized_cmd.lower()).strip()
@@ -1356,6 +1665,33 @@ class WhatsAppService:
         if is_menu_cmd:
             logger.info("[WHATSAPP ROUTE] Selected route=main_menu_buttons.")
             return _present_main_menu()
+
+        # Guard: Never overwrite an active Report Waste, General Complaint, or Event draft
+        # when the citizen taps MENU_EVENT_REGISTRATION from the Full Menu.
+        _active_non_flow_states = _GENERAL_COMPLAINT_STATES | {
+            "AWAITING_PHOTO",
+            "AWAITING_LOCATION",
+            "AWAITING_GENERAL_COMPLAINT",
+            "AWAITING_EVENT_CATEGORY",
+            "AWAITING_EVENT_DATE",
+            "AWAITING_EVENT_TIME",
+            "AWAITING_EVENT_LOCATION",
+            "AWAITING_EVENT_CONFIRMATION",
+        }
+        if clean_text == "MENU_EVENT_REGISTRATION" and citizen.conversation_state in _active_non_flow_states:
+            reply = (
+                "⚠️ आपली सध्याची तक्रार / कार्यक्रम नोंदणी अद्याप सुरू आहे. "
+                "कृपया ती पूर्ण करा किंवा रद्द करण्यासाठी *CANCEL* पाठवा."
+                if lang == "mr"
+                else "⚠️ You already have an active complaint or event registration in progress. "
+                "Please complete it first or send *CANCEL* to cancel it before starting Event Registration."
+            )
+            logger.info(
+                "[WHATSAPP ROUTE] Blocked event_registration_flow due to active state=%s.",
+                citizen.conversation_state,
+            )
+            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+            return {"status": "workflow_in_progress", "reply": reply}
 
         # ----------------------------------------------------------------
         # GLOBAL CANCELLATION: Return to IDLE from any in-flight state
@@ -2475,16 +2811,50 @@ class WhatsAppService:
             WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply, interactive=interactive)
             return {"status": "truck_unavailable", "reply": reply}
 
-        # Option 4: Waste Collection Schedule
-        if clean_text in {"MENU_COLLECTION_SCHEDULE", "4"} or "वेळापत्रक" in lowered or "schedule" in lowered or "टाइम" in lowered:
+        # Option 4: Event Registration (Meta WhatsApp Flow)
+        if clean_text in {"MENU_EVENT_REGISTRATION", "4"}:
+            if citizen.conversation_state in _active_non_flow_states:
+                reply = (
+                    "⚠️ आपली सध्याची तक्रार / कार्यक्रम नोंदणी अद्याप सुरू आहे. "
+                    "कृपया ती पूर्ण करा किंवा रद्द करण्यासाठी *CANCEL* पाठवा."
+                    if lang == "mr"
+                    else "⚠️ You already have an active complaint or event registration in progress. "
+                    "Please complete it first or send *CANCEL* to cancel it before starting Event Registration."
+                )
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                return {"status": "workflow_in_progress", "reply": reply}
+            flow_id = (config.WHATSAPP_EVENT_FLOW_ID or "").strip()
+            flow_token, token_hash = WhatsAppService.generate_event_flow_token(citizen, flow_id=flow_id)
+            citizen.conversation_state = "AWAITING_EVENT_FLOW"
+            citizen.pending_complaint_data = json.dumps({
+                "flow": "event_flow",
+                "flow_id": flow_id,
+                "flow_token_hash": token_hash,
+            })
+            db.commit()
+            flow_payload = WhatsAppService.build_event_registration_flow_interactive(
+                flow_token=flow_token,
+                lang=lang,
+                flow_id=flow_id,
+            )
+            logger.info("[WHATSAPP ROUTE] Selected route=event_registration_flow (flow_id=%s).", flow_id)
+            WhatsAppService.send_meta_whatsapp(
+                citizen.phone_number,
+                message_text=flow_payload["body"]["text"],
+                interactive=flow_payload,
+            )
+            return {"status": "event_flow_launched", "flow_id": flow_id, "reply": flow_payload["body"]["text"]}
+
+        # Option 5: Waste Collection Schedule
+        if clean_text in {"MENU_COLLECTION_SCHEDULE", "5"} or "वेळापत्रक" in lowered or "schedule" in lowered or "टाइम" in lowered:
             reply = strings["schedule_unavailable"]
             btn = [("MENU_MAIN", "मुख्य मेनू" if lang == "mr" else "Main Menu")]
             interactive = WhatsAppService.build_quick_buttons_interactive(reply, btn)
             WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply, interactive=interactive)
             return {"status": "schedule_unavailable", "reply": reply}
 
-        # Option 5: Eco Wallet & Rewards
-        if clean_text in {"MENU_ECO_WALLET", "5"} or "wallet" in lowered or "coin" in lowered or "वॉलेट" in lowered:
+        # Option 6: Eco Wallet & Rewards
+        if clean_text in {"MENU_ECO_WALLET", "6"} or "wallet" in lowered or "coin" in lowered or "वॉलेट" in lowered:
             reply = strings["wallet_info"].format(
                 coins=citizen.eco_coins,
                 rupees=citizen.eco_coins // 2
@@ -2494,8 +2864,8 @@ class WhatsAppService:
             WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply, interactive=interactive)
             return {"status": "wallet_info", "reply": reply}
 
-        # Option 6: My Complaints Status
-        if clean_text in {"MENU_MY_COMPLAINTS", "6"} or "तक्रारी" in lowered or "my complaints" in lowered or "status" in lowered or "माझ्या तक्रारी" in lowered:
+        # Option 7: My Complaints Status
+        if clean_text in {"MENU_MY_COMPLAINTS", "7"} or "तक्रारी" in lowered or "my complaints" in lowered or "status" in lowered or "माझ्या तक्रारी" in lowered:
             complaints_query = db.query(Complaint).filter(
                 or_(
                     Complaint.whatsapp_citizen_id == citizen.id,
@@ -2526,8 +2896,8 @@ class WhatsAppService:
             WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply, interactive=interactive)
             return {"status": "track_complaints", "reply": reply}
 
-        # Option 7: Municipal Notices (Leaderboard completely removed)
-        if clean_text in {"MENU_NOTICES", "7"} or "notice" in lowered or "सूचना" in lowered:
+        # Option 8: Municipal Notices (Leaderboard completely removed)
+        if clean_text in {"MENU_NOTICES", "8"} or "notice" in lowered or "सूचना" in lowered:
             reply = strings["notices_unavailable"]
             btn = [("MENU_MAIN", "मुख्य मेनू" if lang == "mr" else "Main Menu")]
             interactive = WhatsAppService.build_quick_buttons_interactive(reply, btn)
@@ -2535,7 +2905,7 @@ class WhatsAppService:
             return {"status": "notices_unavailable", "reply": reply}
 
         # Direct Language Switch
-        if clean_text == "LANG_EN" or (clean_text not in {"8", "9"} and lowered == "english"):
+        if clean_text == "LANG_EN" or (clean_text not in {"9"} and lowered == "english"):
             new_lang = "en"
             citizen.preferred_language = new_lang
             db.commit()
@@ -2547,7 +2917,7 @@ class WhatsAppService:
             WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply, interactive=interactive)
             return {"status": "help", "reply": reply}
 
-        if clean_text == "LANG_MR" or (clean_text not in {"8", "9"} and lowered in {"marathi", "मराठी"}):
+        if clean_text == "LANG_MR" or (clean_text not in {"9"} and lowered in {"marathi", "मराठी"}):
             new_lang = "mr"
             citizen.preferred_language = new_lang
             db.commit()
@@ -2559,8 +2929,8 @@ class WhatsAppService:
             WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply, interactive=interactive)
             return {"status": "help", "reply": reply}
 
-        # Option 8 / Option 9: Help & Language
-        if clean_text in {"MENU_HELP_LANG", "8", "9"} or "help" in lowered or "मदत" in lowered or "भाषा" in lowered:
+        # Option 9: Help & Language
+        if clean_text in {"MENU_HELP_LANG", "9"} or "help" in lowered or "मदत" in lowered or "भाषा" in lowered:
             reply = strings["help_text"]
             help_buttons = [
                 ("LANG_EN", "English"),

@@ -181,3 +181,32 @@ class AdminUserResponse(BaseModel):
     created_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
+
+
+# ────────────────────────────────────────────────
+# Event Reports (Admin view)
+# ────────────────────────────────────────────────
+
+class EventReportAdminResponse(BaseModel):
+    id: int
+    reference_id: str
+    citizen_id: Optional[int] = None
+    whatsapp_citizen_id: int
+    citizen_name: Optional[str] = None
+    contact_phone: Optional[str] = None
+    category: str
+    event_date: str
+    event_time: str
+    event_start_time: Optional[str] = None
+    event_end_time: Optional[str] = None
+    cleaning_required: Optional[str] = None
+    location_address: str
+    maps_link: Optional[str] = None
+    status: str
+    created_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class EventReportStatusUpdate(BaseModel):
+    status: str
