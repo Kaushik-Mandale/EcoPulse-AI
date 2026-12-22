@@ -740,11 +740,9 @@ def test_full_menu_sends_all_eight_options(db, sent_messages):
         )
         assert res["status"] == "full_menu_presented"
         assert len(sent_messages) == 1
-        body = sent_messages[0]["message_text"]
-        for i in range(1, 9):
-            assert f"{i}." in body, f"Option {i} missing from full menu body"
         interactive = sent_messages[0]["interactive"]
         assert interactive["type"] == "list"
+        assert interactive["action"]["button"] == "Select Service"
         sections = interactive["action"]["sections"]
         assert len(sections) == 1
         rows = sections[0]["rows"]
@@ -761,6 +759,7 @@ def test_full_menu_sends_all_eight_options(db, sent_messages):
             "MENU_NOTICES",
             "MENU_HELP_LANG",
         ]
+        assert "Quick actions" not in interactive["body"]["text"]
     finally:
         _cleanup(db, citizen, user)
 
