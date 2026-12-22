@@ -323,8 +323,8 @@ def test_concurrent_citizen_sessions_isolated(db, sent_messages):
     res_a = WhatsAppService.handle_incoming_message(db, citizen_a.phone_number, "text", text_body="1")
     assert res_a["status"] == "awaiting_photo"
 
-    # Citizen B sends "5" (EcoWallet)
-    res_b = WhatsAppService.handle_incoming_message(db, citizen_b.phone_number, "text", text_body="5")
+    # Citizen B sends "6" (EcoWallet)
+    res_b = WhatsAppService.handle_incoming_message(db, citizen_b.phone_number, "text", text_body="6")
     assert res_b["status"] == "wallet_info"
 
     # Verify states remain isolated

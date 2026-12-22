@@ -200,6 +200,7 @@ async def receive_meta_webhook(request: Request, db: Session = Depends(get_db)):
                             )
 
                 media_id = ""
+                interactive_subtype = None
                 if msg_type == "text":
                     text_content = msg.get("text", {}).get("body", "")
                 elif msg_type == "interactive":
@@ -207,9 +208,15 @@ async def receive_meta_webhook(request: Request, db: Session = Depends(get_db)):
                     if "button_reply" in interactive:
                         btn = interactive.get("button_reply", {})
                         text_content = btn.get("id") or btn.get("title") or ""
+                        interactive_subtype = "button_reply"
                     elif "list_reply" in interactive:
                         lst = interactive.get("list_reply", {})
                         text_content = lst.get("id") or lst.get("title") or ""
+                        interactive_subtype = "list_reply"
+                    elif "nfm_reply" in interactive:
+                        nfm = interactive.get("nfm_reply", {}) or {}
+                        text_content = nfm.get("response_json") or ""
+                        interactive_subtype = "nfm_reply"
                 elif msg_type == "image":
                     image_obj = msg.get("image", {})
                     media_id = image_obj.get("id", "")
@@ -234,7 +241,8 @@ async def receive_meta_webhook(request: Request, db: Session = Depends(get_db)):
                         longitude=longitude,
                         location_name=location_name,
                         location_address=location_address,
-                        message_id=msg_id
+                        message_id=msg_id,
+                        interactive_subtype=interactive_subtype,
                     )
 
                     # Mark as COMPLETED upon successful processing

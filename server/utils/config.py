@@ -72,6 +72,15 @@ class Config:
             self.WHATSAPP_VERIFY_TOKEN = "dev-whatsapp-verify-token"
         self.WHATSAPP_BUSINESS_PHONE: str = os.getenv("WHATSAPP_BUSINESS_PHONE", "")
         self.WHATSAPP_GRAPH_API_VERSION: str = os.getenv("WHATSAPP_GRAPH_API_VERSION", "v20.0")
+        self.WHATSAPP_EVENT_FLOW_ID: str = (os.getenv("WHATSAPP_EVENT_FLOW_ID", "1766727588136722") or "").strip()
+        self.WHATSAPP_EVENT_FLOW_CTA: str = (os.getenv("WHATSAPP_EVENT_FLOW_CTA", "Register Event") or "").strip()
+        self.WHATSAPP_EVENT_FLOW_INITIAL_SCREEN: str = (
+            os.getenv("WHATSAPP_EVENT_FLOW_INITIAL_SCREEN", "EVENT_REGISTRATION") or ""
+        ).strip()
+        self.WHATSAPP_EVENT_FLOW_MESSAGE_VERSION: str = (
+            os.getenv("WHATSAPP_EVENT_FLOW_MESSAGE_VERSION", "3") or "3"
+        ).strip()
+        self.WHATSAPP_EVENT_FLOW_MODE: str = (os.getenv("WHATSAPP_EVENT_FLOW_MODE", "") or "").strip().lower()
         self.META_APP_SECRET: str = (os.getenv("META_APP_SECRET", "") or "").strip()
         self.UPLOAD_DIR: str = os.getenv("UPLOAD_DIR", "uploads")
         self.MAX_UPLOAD_SIZE: int = int(os.getenv("MAX_UPLOAD_SIZE", 10 * 1024 * 1024))

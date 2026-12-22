@@ -4,7 +4,8 @@ import {
   fetchAdminMetrics, fetchAdminComplaints, assignDriverTask, downloadAdminExportCSV,
   fetchAdminDrivers, registerAdminDriver, toggleDriverStatus,
   fetchAdminBins, fetchAdminAnalytics,
-  fetchAdminNotifications, sendAdminBroadcast, markNotificationRead
+  fetchAdminNotifications, sendAdminBroadcast, markNotificationRead,
+  fetchAdminEventReports, updateEventReportStatus
 } from '../services/adminService';
 import { getCurrentUser, logoutUser } from '../services/authService';
 import ProfileModal from '../components/ProfileModal';
@@ -56,6 +57,7 @@ const AdminDashboardPage = ({ initialTab = 'Dashboard' }) => {
 
   const [metrics, setMetrics] = useState(null);
   const [recentComplaints, setRecentComplaints] = useState([]);
+  const [eventReports, setEventReports] = useState([]);
 
   // Real API data states
   const [drivers, setDrivers] = useState([]);
@@ -90,13 +92,15 @@ const AdminDashboardPage = ({ initialTab = 'Dashboard' }) => {
 
   const loadData = async () => {
     try {
-      const [m, c, u] = await Promise.all([
+      const [m, c, u, ev] = await Promise.all([
         fetchAdminMetrics(),
         fetchAdminComplaints(),
-        getCurrentUser()
+        getCurrentUser(),
+        fetchAdminEventReports()
       ]);
       setMetrics(m);
       setRecentComplaints(c);
+      setEventReports(ev || []);
       if (u) setUser(u);
     } catch (err) {
       console.error('Error loading admin data:', err);
@@ -265,6 +269,7 @@ const AdminDashboardPage = ({ initialTab = 'Dashboard' }) => {
   const sidebarNavItems = [
     { name: 'Dashboard', icon: 'dashboard' },
     { name: 'Complaints', icon: 'report_problem' },
+    { name: 'Events', icon: 'event' },
     { name: 'Drivers', icon: 'local_shipping' },
     { name: 'Bins', icon: 'delete' },
     { name: 'Reports', icon: 'assessment' },
@@ -278,6 +283,8 @@ const AdminDashboardPage = ({ initialTab = 'Dashboard' }) => {
         return 'Municipal Telemetry & OpenStreetMap GIS';
       case 'Complaints':
         return 'Municipal Complaints Management';
+      case 'Events':
+        return 'Event Registrations (WhatsApp Flow)';
       case 'Drivers':
         return 'Municipal Fleet & Driver Directory';
       case 'Bins':
@@ -1808,6 +1815,106 @@ const AdminDashboardPage = ({ initialTab = 'Dashboard' }) => {
 
               </div>
 
+            </div>
+          )}
+
+          {/* EVENT REGISTRATIONS VIEW */}
+          {activeTab === 'Events' && (
+            <div className="space-y-6">
+              <div className="bg-white border border-border-subtle rounded-xl shadow-ambient overflow-hidden">
+                <div className="p-4 border-b border-border-subtle bg-slate-50 flex justify-between items-center">
+                  <h3 className="font-bold text-sm">WhatsApp Event Registrations</h3>
+                  <span className="text-xs font-semibold text-slate-500">{eventReports.length} total</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs font-semibold text-slate-600">
+                    <thead>
+                      <tr className="border-b border-border-subtle bg-slate-50 text-slate-400 font-bold uppercase text-[10px] tracking-wider">
+                        <th className="py-3 px-4">Registration ID</th>
+                        <th className="py-3 px-4">Citizen / Contact</th>
+                        <th className="py-3 px-4">Event Category</th>
+                        <th className="py-3 px-4">Date</th>
+                        <th className="py-3 px-4">Start / End Time</th>
+                        <th className="py-3 px-4">Venue / Location</th>
+                        <th className="py-3 px-4">Cleaning Required</th>
+                        <th className="py-3 px-4">Submitted</th>
+                        <th className="py-3 px-4">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border-subtle">
+                      {eventReports.length === 0 ? (
+                        <tr>
+                          <td colSpan={9} className="py-8 px-4 text-center text-slate-400">
+                            No event registrations yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        eventReports.map((ev) => {
+                          const hasSafeMapsLink =
+                            typeof ev.maps_link === 'string' && /^https?:\/\//i.test(ev.maps_link.trim());
+                          return (
+                          <tr key={ev.id} className="hover:bg-slate-50/50 transition-colors">
+                            <td className="py-3.5 px-4 font-bold text-slate-900">{ev.reference_id}</td>
+                            <td className="py-3.5 px-4">
+                              <div className="text-slate-800">{ev.citizen_name || 'WhatsApp Citizen'}</div>
+                              {ev.contact_phone && <div className="text-[11px] font-normal text-slate-500">{ev.contact_phone}</div>}
+                            </td>
+                            <td className="py-3.5 px-4">{ev.category}</td>
+                            <td className="py-3.5 px-4">{ev.event_date}</td>
+                            <td className="py-3.5 px-4">
+                              {ev.event_start_time || ev.event_time}
+                              {ev.event_end_time ? ` – ${ev.event_end_time}` : ''}
+                            </td>
+                            <td className="py-3.5 px-4 max-w-xs">
+                              <div className="text-slate-800 font-normal break-words">{ev.location_address || '—'}</div>
+                              {hasSafeMapsLink ? (
+                                <a
+                                  href={ev.maps_link.trim()}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-block mt-1 text-[11px] font-semibold text-[#005c2b] hover:underline"
+                                >
+                                  Open in Maps
+                                </a>
+                              ) : (
+                                <span className="inline-block mt-1 text-[11px] font-normal text-slate-400">No map link</span>
+                              )}
+                            </td>
+                            <td className="py-3.5 px-4">{ev.cleaning_required || '—'}</td>
+                            <td className="py-3.5 px-4 text-slate-500">
+                              {ev.created_at ? new Date(ev.created_at).toLocaleDateString() : '—'}
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <select
+                                value={ev.status}
+                                onChange={async (e) => {
+                                  const nextStatus = e.target.value;
+                                  try {
+                                    await updateEventReportStatus(ev.id, nextStatus);
+                                    setEventReports((prev) =>
+                                      prev.map((row) => (row.id === ev.id ? { ...row, status: nextStatus } : row))
+                                    );
+                                  } catch (err) {
+                                    console.error('Failed to update event status:', err);
+                                  }
+                                }}
+                                className="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[10px] font-bold text-slate-800 focus:outline-none focus:border-[#005c2b] cursor-pointer"
+                              >
+                                <option value="pending_approval">Pending Approval</option>
+                                <option value="submitted">Submitted</option>
+                                <option value="approved">Approved</option>
+                                <option value="rejected">Rejected</option>
+                                <option value="completed">Completed</option>
+                              </select>
+                            </td>
+                          </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
           )}
 

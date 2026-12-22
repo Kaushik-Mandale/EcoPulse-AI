@@ -18,7 +18,11 @@ class EventReport(Base):
     category = Column(String(80), nullable=False)
     event_date = Column(Date, nullable=False)
     event_time = Column(String(8), nullable=False)
+    event_start_time = Column(String(16), nullable=True)
+    event_end_time = Column(String(16), nullable=True)
+    cleaning_required = Column(String(40), nullable=True)
     location_address = Column(String(512), nullable=False)
+    maps_link = Column(String(512), nullable=True)
     latitude = Column(Float, nullable=True)
     longitude = Column(Float, nullable=True)
     status = Column(String(20), nullable=False, default="submitted", server_default="submitted")
@@ -56,6 +60,14 @@ def check_event_reports_schema(engine) -> bool:
                 sorted(missing)
             )
             return False
+        optional_flow_cols = {"event_start_time", "event_end_time", "cleaning_required", "maps_link"}
+        missing_flow = optional_flow_cols - cols
+        if missing_flow:
+            log.warning(
+                "[SCHEMA COMPATIBILITY] Table 'event_reports' missing Flow columns: %s. "
+                "Execute migrations/008_whatsapp_flow_event_fields.sql and migrations/009_event_report_maps_link.sql before enabling Flow persistence.",
+                sorted(missing_flow),
+            )
         return True
     except Exception as e:
         log.warning("[SCHEMA] Error inspecting event_reports schema: %s", e)

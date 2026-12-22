@@ -245,3 +245,24 @@ export const fetchAllUsers = async () => {
     return [];
   }
 };
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Event Registrations
+// ─────────────────────────────────────────────────────────────────────────────
+
+export const fetchAdminEventReports = async () => {
+  try {
+    const response = await api.get('/admin/event-reports');
+    return response.data;
+  } catch (error) {
+    console.warn('Error fetching admin event reports:', error.message);
+    return [];
+  }
+};
+
+export const updateEventReportStatus = async (eventId, newStatus) => {
+  const response = await api.patch(`/admin/event-reports/${eventId}/status`, {
+    status: newStatus,
+  });
+  return response.data;
+};

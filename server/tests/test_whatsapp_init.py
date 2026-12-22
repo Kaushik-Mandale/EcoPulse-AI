@@ -746,13 +746,14 @@ def test_full_menu_sends_all_eight_options(db, sent_messages):
         sections = interactive["action"]["sections"]
         assert len(sections) == 1
         rows = sections[0]["rows"]
-        assert len(rows) == 8
+        assert len(rows) == 9
         row_ids = [r["id"] for r in rows]
-        assert len(set(row_ids)) == 8
+        assert len(set(row_ids)) == 9
         assert row_ids == [
             "MENU_REPORT_WASTE",
             "MENU_GENERAL_COMPLAINT",
             "MENU_VEHICLE_TRACKING",
+            "MENU_EVENT_REGISTRATION",
             "MENU_COLLECTION_SCHEDULE",
             "MENU_ECO_WALLET",
             "MENU_MY_COMPLAINTS",

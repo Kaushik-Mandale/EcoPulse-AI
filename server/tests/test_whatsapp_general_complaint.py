@@ -84,13 +84,14 @@ def test_open_full_menu_sends_interactive_list_with_eight_unique_services(db, ci
     sections = interactive["action"]["sections"]
     assert len(sections) == 1
     rows = sections[0]["rows"]
-    assert len(rows) == 8
+    assert len(rows) == 9
     row_ids = [r["id"] for r in rows]
-    assert len(set(row_ids)) == 8
+    assert len(set(row_ids)) == 9
     assert row_ids == [
         "MENU_REPORT_WASTE",
         "MENU_GENERAL_COMPLAINT",
         "MENU_VEHICLE_TRACKING",
+        "MENU_EVENT_REGISTRATION",
         "MENU_COLLECTION_SCHEDULE",
         "MENU_ECO_WALLET",
         "MENU_MY_COMPLAINTS",
@@ -545,6 +546,7 @@ def test_webhook_button_reply_open_full_menu_sends_single_list(db, citizen, sent
             "MENU_REPORT_WASTE",
             "MENU_GENERAL_COMPLAINT",
             "MENU_VEHICLE_TRACKING",
+            "MENU_EVENT_REGISTRATION",
             "MENU_COLLECTION_SCHEDULE",
             "MENU_ECO_WALLET",
             "MENU_MY_COMPLAINTS",
@@ -701,6 +703,7 @@ def test_serialized_meta_outbound_payload_greeting_then_open_full_menu(db, citiz
             "MENU_REPORT_WASTE",
             "MENU_GENERAL_COMPLAINT",
             "MENU_VEHICLE_TRACKING",
+            "MENU_EVENT_REGISTRATION",
             "MENU_COLLECTION_SCHEDULE",
             "MENU_ECO_WALLET",
             "MENU_MY_COMPLAINTS",

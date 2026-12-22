@@ -235,3 +235,37 @@ def get_all_users(
 ):
     """Returns all users in the system (citizens, drivers, collectors, admins)."""
     return AdminService.get_all_users(db)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Event Registrations (Admin view)
+# ─────────────────────────────────────────────────────────────────────────────
+
+@router.get("/event-reports")
+def get_event_reports(
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user)
+):
+    """Returns all citizen event registrations submitted via WhatsApp Flow or chat."""
+    return AdminService.get_event_reports(db)
+
+
+@router.patch("/event-reports/{event_id}/status")
+def update_event_report_status(
+    event_id: int,
+    payload: dict,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user)
+):
+    """Admin updates the approval status of an event registration."""
+    valid_statuses = {"pending_approval", "submitted", "approved", "rejected", "completed"}
+    new_status = str((payload or {}).get("status") or "").strip().lower()
+    if new_status not in valid_statuses:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid status. Must be one of: {', '.join(sorted(valid_statuses))}"
+        )
+    updated = AdminService.update_event_report_status(db, event_id, new_status)
+    if not updated:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Event registration not found.")
+    return {"success": True, "id": updated.id, "reference_id": updated.reference_id, "status": updated.status}
