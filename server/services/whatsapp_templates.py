@@ -101,12 +101,13 @@ class WhatsAppTemplates:
                     "1️⃣ 🗑️ *कचरा नोंदवा / Report Waste*\n"
                     "2️⃣ ⚠️ *सामान्य तक्रार / General Complaint*\n"
                     "3️⃣ 🚛 *घंटागाडी ट्रॅकिंग / Garbage Vehicle Tracking*\n"
-                    "4️⃣ 📅 *संकलन वेळापत्रक / Collection Schedule*\n"
-                    "5️⃣ 🪙 *इको-वॉलेट आणि रिवॉर्ड्स / EcoWallet & Rewards*\n"
-                    "6️⃣ 📋 *माझ्या तक्रारी / My Complaints*\n"
-                    "7️⃣ 📢 *महापालिका सूचना / Municipal Notices*\n"
-                    "8️⃣ ❓ *मदत आणि भाषा / Help & Change Language*\n\n"
-                    "👉 *क्रमांक (1-8) किंवा keyword पाठवा / Reply with a number (1-8) or keyword.*"
+                    "4️⃣ 🎉 *कार्यक्रम नोंदणी / Event Registration*\n"
+                    "5️⃣ 📅 *संकलन वेळापत्रक / Collection Schedule*\n"
+                    "6️⃣ 🪙 *इको-वॉलेट आणि रिवॉर्ड्स / EcoWallet & Rewards*\n"
+                    "7️⃣ 📋 *माझ्या तक्रारी / My Complaints*\n"
+                    "8️⃣ 📢 *महापालिका सूचना / Municipal Notices*\n"
+                    "9️⃣ ❓ *मदत आणि भाषा / Help & Change Language*\n\n"
+                    "👉 *क्रमांक (1-9) किंवा keyword पाठवा / Reply with a number (1-9) or keyword.*"
                 ),
 
                 # Waste Reporting Flow
@@ -291,7 +292,7 @@ class WhatsAppTemplates:
                     "आम्ही सदैव आपल्या सेवेत तत्पर आहोत. आपला दिवस शुभ जावो! 🌿"
                 ),
                 "confirmation": "✅ माहिती यशस्वीरित्या जतन करण्यात आली आहे.",
-                "unrecognized_option": "⚠️ पर्याय उपलब्ध नाही. कृपया १ ते ८ मधील क्रमांक पाठवा किंवा खालील बटणे वापरा.",
+                "unrecognized_option": "⚠️ पर्याय उपलब्ध नाही. कृपया १ ते ९ मधील क्रमांक पाठवा किंवा खालील बटणे वापरा.",
 
                 # Errors & Account Linking
                 "image_error": "⚠️ फोटो स्वीकारता आला नाही. कृपया स्पष्ट JPEG, PNG किंवा WebP फोटो पुन्हा पाठवा.",
@@ -370,12 +371,13 @@ class WhatsAppTemplates:
                     "1️⃣ 🗑️ *Report Waste / कचरा नोंदवा*\n"
                     "2️⃣ ⚠️ *General Complaint / सामान्य तक्रार*\n"
                     "3️⃣ 🚛 *Garbage Vehicle Tracking / घंटागाडी ट्रॅकिंग*\n"
-                    "4️⃣ 📅 *Collection Schedule / संकलन वेळापत्रक*\n"
-                    "5️⃣ 🪙 *EcoWallet & Rewards / इको-वॉलेट आणि रिवॉर्ड्स*\n"
-                    "6️⃣ 📋 *My Complaints / माझ्या तक्रारी*\n"
-                    "7️⃣ 📢 *Municipal Notices / महापालिका सूचना*\n"
-                    "8️⃣ ❓ *Help & Change Language / मदत आणि भाषा*\n\n"
-                    "👉 *Reply with a number (1-8) or keyword / क्रमांक (1-8) किंवा keyword पाठवा.*"
+                    "4️⃣ 🎉 *Event Registration / कार्यक्रम नोंदणी*\n"
+                    "5️⃣ 📅 *Collection Schedule / संकलन वेळापत्रक*\n"
+                    "6️⃣ 🪙 *EcoWallet & Rewards / इको-वॉलेट आणि रिवॉर्ड्स*\n"
+                    "7️⃣ 📋 *My Complaints / माझ्या तक्रारी*\n"
+                    "8️⃣ 📢 *Municipal Notices / महापालिका सूचना*\n"
+                    "9️⃣ ❓ *Help & Change Language / मदत आणि भाषा*\n\n"
+                    "👉 *Reply with a number (1-9) or keyword / क्रमांक (1-9) किंवा keyword पाठवा.*"
                 ),
 
                 # Waste Reporting Flow
@@ -560,7 +562,7 @@ class WhatsAppTemplates:
                     "We are always here to assist you. Have a wonderful day! 🌿"
                 ),
                 "confirmation": "✅ Information has been saved successfully.",
-                "unrecognized_option": "⚠️ Unrecognized option. Please reply with a number from 1 to 8 or tap the buttons below.",
+                "unrecognized_option": "⚠️ Unrecognized option. Please reply with a number from 1 to 9 or tap the buttons below.",
 
                 # Errors & Account Linking
                 "image_error": "⚠️ Could not accept image. Please send a clear JPEG, PNG, or WebP photo.",

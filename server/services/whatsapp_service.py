@@ -503,10 +503,10 @@ class WhatsAppService:
         # 5. Quick actions section
         quick_actions = (
             "⚡ *Quick actions / झटपट सेवा*\n"
-            "👉 *क्रमांक (1-8) पाठवा किंवा खालील बटण दाबा:*"
+            "👉 *क्रमांक (1-9) पाठवा किंवा खालील बटण दाबा:*"
             if is_mr
             else "⚡ *Quick actions / झटपट सेवा*\n"
-            "👉 *Reply with a number (1-8) or select a quick action below:*"
+            "👉 *Reply with a number (1-9) or select a quick action below:*"
         )
 
         parts = [heading, greeting]
@@ -2603,13 +2603,14 @@ class WhatsAppService:
             return {"status": "awaiting_general_complaint", "ticket": ticket_num, "reply": reply}
 
         # ----------------------------------------------------------------
-        # 8-OPTION MAIN MENU DISPATCH: Exact Button IDs & Numeric Shortcuts
+        # 9-OPTION MAIN MENU DISPATCH: Exact Button IDs & Numeric Shortcuts
         # ----------------------------------------------------------------
         exact_menu_match = clean_text in {
             "1", "2", "3", "4", "5", "6", "7", "8", "9",
             "MENU_REPORT_WASTE", "REPORT_WASTE",
             "MENU_GENERAL_COMPLAINT", "GENERAL_COMPLAINT",
             "MENU_VEHICLE_TRACKING",
+            "MENU_EVENT_REGISTRATION",
             "MENU_COLLECTION_SCHEDULE",
             "MENU_ECO_WALLET",
             "MENU_MY_COMPLAINTS",
@@ -2619,6 +2620,15 @@ class WhatsAppService:
             "LANG_EN", "LANG_MR",
             "MENU_FULL_MENU", "FULL_MENU", "OPEN_FULL_MENU",
         }
+
+        # Invalid standalone numeric input while IDLE responds with valid 1-9 options
+        if (
+            citizen.conversation_state == "IDLE"
+            and message_type == "text"
+            and clean_text.isdigit()
+            and clean_text not in {"1", "2", "3", "4", "5", "6", "7", "8", "9"}
+        ):
+            return _present_main_menu(extra_note=strings["unrecognized_option"])
 
         # ----------------------------------------------------------------
         # GEMINI CONVERSATIONAL INTELLIGENCE (Phase 1)
