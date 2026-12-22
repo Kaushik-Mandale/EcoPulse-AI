@@ -417,26 +417,370 @@ class AdminService:
         db.refresh(new_notif)
         return NotificationResponse.model_validate(new_notif)
 
-    # ── User Management ───────────────────────────────────────────────────
+    # ── User Management & RBAC ────────────────────────────────────────────
     @staticmethod
-    def get_all_users(db: Session):
+    def _record_user_audit(
+        db: Session,
+        actor: User,
+        target: Optional[User],
+        action: str,
+        old_values: Optional[dict] = None,
+        new_values: Optional[dict] = None,
+    ) -> None:
+        from server.models.user_audit import UserManagementAuditLog
+
+        # Never allow sensitive fields into audit records
+        forbidden = {"password", "new_password", "hashed_password"}
+        clean_old = {k: v for k, v in (old_values or {}).items() if k not in forbidden} or None
+        clean_new = {k: v for k, v in (new_values or {}).items() if k not in forbidden} or None
+
+        db.add(UserManagementAuditLog(
+            actor_user_id=actor.id,
+            actor_email=actor.email,
+            actor_role=(actor.role or "").strip().lower(),
+            target_user_id=target.id if target else None,
+            target_email=target.email if target else None,
+            action=action,
+            old_values=clean_old,
+            new_values=clean_new,
+        ))
+
+    @staticmethod
+    def _user_to_admin_response(u: User):
         from server.schemas.admin import AdminUserResponse
-        users = db.query(User).order_by(User.created_at.desc()).all()
-        return [
-            AdminUserResponse(
-                id=u.id,
-                full_name=u.full_name,
-                email=u.email,
-                role=u.role,
-                ward=u.ward,
-                phone=u.phone,
-                employee_id=u.employee_id,
-                eco_coins=u.eco_coins or 100,
-                is_active=u.is_active,
-                created_at=u.created_at
+        return AdminUserResponse(
+            id=u.id,
+            full_name=u.full_name,
+            email=u.email,
+            role=u.role,
+            ward=u.ward,
+            phone=u.phone,
+            employee_id=u.employee_id,
+            eco_coins=u.eco_coins or 0,
+            is_active=bool(u.is_active),
+            is_locked=bool(getattr(u, "is_locked", False)),
+            failed_attempts=int(getattr(u, "failed_attempts", 0) or 0),
+            created_at=u.created_at,
+        )
+
+    @staticmethod
+    def _lock_active_super_admins(db: Session) -> list[User]:
+        query = db.query(User).filter(
+            func.lower(User.role) == "super_admin",
+            User.is_active.is_(True),
+        )
+        bind = db.get_bind()
+        if bind and bind.dialect.name == "postgresql":
+            query = query.with_for_update()
+        return query.all()
+
+    @staticmethod
+    def get_all_users(
+        db: Session,
+        search: Optional[str] = None,
+        role: Optional[str] = None,
+        is_active: Optional[bool] = None,
+    ):
+        from sqlalchemy import or_
+        query = db.query(User)
+        if role and role.strip():
+            query = query.filter(func.lower(User.role) == role.strip().lower())
+        if is_active is not None:
+            query = query.filter(User.is_active.is_(is_active))
+        if search and search.strip():
+            pattern = f"%{search.strip()}%"
+            query = query.filter(
+                or_(
+                    User.full_name.ilike(pattern),
+                    User.email.ilike(pattern),
+                    User.phone.ilike(pattern),
+                    User.employee_id.ilike(pattern),
+                )
             )
-            for u in users
-        ]
+        users = query.order_by(User.created_at.desc(), User.id.desc()).all()
+        return [AdminService._user_to_admin_response(u) for u in users]
+
+    @staticmethod
+    def create_user(db: Session, actor: User, payload):
+        import re
+        from fastapi import HTTPException, status as http_status
+        from server.utils.security import VALID_ROLES
+
+        actor_role = (actor.role or "").strip().lower()
+        target_role = (payload.role or "").strip().lower()
+        if target_role not in VALID_ROLES:
+            raise HTTPException(
+                status_code=http_status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid role. Must be one of: {', '.join(sorted(VALID_ROLES))}.",
+            )
+        if actor_role != "super_admin" and target_role in {"admin", "super_admin"}:
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN,
+                detail="Only a Super Admin can create Admin or Super Admin accounts.",
+            )
+
+        clean_name = (payload.full_name or "").strip()
+        if len(clean_name) < 2:
+            raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail="Full name is required.")
+
+        clean_email = (payload.email or "").strip().lower()
+        if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", clean_email):
+            raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail="A valid email address is required.")
+
+        if not payload.password or len(payload.password) < 8:
+            raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail="Password must be at least 8 characters.")
+
+        if db.query(User).filter(func.lower(User.email) == clean_email).first():
+            raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail="Email is already registered.")
+
+        clean_emp = (payload.employee_id or "").strip() or None
+        if clean_emp and db.query(User).filter(func.lower(User.employee_id) == clean_emp.lower()).first():
+            raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail="Employee ID is already in use.")
+
+        clean_phone = (payload.phone or "").strip() or None
+        if clean_phone and db.query(User).filter(User.phone == clean_phone).first():
+            raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail="Phone number is already registered.")
+
+        new_user = User(
+            full_name=clean_name,
+            email=clean_email,
+            employee_id=clean_emp,
+            hashed_password=hash_password(payload.password),
+            role=target_role,
+            ward=(payload.ward or "").strip() or None,
+            phone=clean_phone,
+            eco_coins=0 if target_role in {"super_admin", "admin"} else 100,
+            is_active=True,
+            is_locked=False,
+            failed_attempts=0,
+        )
+        db.add(new_user)
+        db.flush()
+        AdminService._record_user_audit(
+            db,
+            actor=actor,
+            target=new_user,
+            action="USER_CREATED",
+            old_values=None,
+            new_values={
+                "full_name": new_user.full_name,
+                "email": new_user.email,
+                "role": new_user.role,
+                "ward": new_user.ward,
+                "employee_id": new_user.employee_id,
+                "is_active": True,
+            },
+        )
+        db.commit()
+        db.refresh(new_user)
+        return AdminService._user_to_admin_response(new_user)
+
+    @staticmethod
+    def update_user(db: Session, actor: User, user_id: int, payload):
+        from fastapi import HTTPException, status as http_status
+        actor_role = (actor.role or "").strip().lower()
+        target = db.query(User).filter(User.id == user_id).first()
+        if not target:
+            raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+        target_role = (target.role or "").strip().lower()
+        if actor_role != "super_admin" and target_role in {"admin", "super_admin"}:
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN,
+                detail="Only a Super Admin can modify Admin or Super Admin accounts.",
+            )
+
+        old_vals = {
+            "full_name": target.full_name,
+            "ward": target.ward,
+            "phone": target.phone,
+            "employee_id": target.employee_id,
+        }
+        new_vals = {}
+        if payload.full_name is not None:
+            clean_name = payload.full_name.strip()
+            if len(clean_name) < 2:
+                raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail="Full name is required.")
+            target.full_name = clean_name
+            new_vals["full_name"] = clean_name
+        if payload.ward is not None:
+            target.ward = payload.ward.strip() or None
+            new_vals["ward"] = target.ward
+        if payload.phone is not None:
+            clean_phone = payload.phone.strip() or None
+            if clean_phone and db.query(User).filter(User.phone == clean_phone, User.id != target.id).first():
+                raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail="Phone number is already registered.")
+            target.phone = clean_phone
+            new_vals["phone"] = clean_phone
+        if payload.employee_id is not None:
+            clean_emp = payload.employee_id.strip() or None
+            if clean_emp and db.query(User).filter(func.lower(User.employee_id) == clean_emp.lower(), User.id != target.id).first():
+                raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail="Employee ID is already in use.")
+            target.employee_id = clean_emp
+            new_vals["employee_id"] = clean_emp
+
+        if new_vals:
+            AdminService._record_user_audit(db, actor, target, "USER_UPDATED", old_vals, new_vals)
+        db.commit()
+        db.refresh(target)
+        return AdminService._user_to_admin_response(target)
+
+    @staticmethod
+    def update_user_role(db: Session, actor: User, user_id: int, new_role: str):
+        from fastapi import HTTPException, status as http_status
+        from server.utils.security import VALID_ROLES
+
+        if (actor.role or "").strip().lower() != "super_admin":
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN,
+                detail="Only a Super Admin can change account roles.",
+            )
+        normalized_role = (new_role or "").strip().lower()
+        if normalized_role not in VALID_ROLES:
+            raise HTTPException(
+                status_code=http_status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid role. Must be one of: {', '.join(sorted(VALID_ROLES))}.",
+            )
+
+        active_supers = AdminService._lock_active_super_admins(db)
+        target = db.query(User).filter(User.id == user_id).first()
+        if not target:
+            raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+        old_role = (target.role or "").strip().lower()
+        if actor.id == target.id and old_role == "super_admin" and normalized_role != "super_admin":
+            raise HTTPException(
+                status_code=http_status.HTTP_400_BAD_REQUEST,
+                detail="You cannot demote your own Super Admin account.",
+            )
+        if old_role == "super_admin" and normalized_role != "super_admin":
+            remaining = [u for u in active_supers if u.id != target.id]
+            if not remaining:
+                raise HTTPException(
+                    status_code=http_status.HTTP_409_CONFLICT,
+                    detail="Cannot demote the last active Super Admin account.",
+                )
+
+        target.role = normalized_role
+        AdminService._record_user_audit(
+            db, actor, target, "ROLE_CHANGED",
+            old_values={"role": old_role},
+            new_values={"role": normalized_role},
+        )
+        db.commit()
+        db.refresh(target)
+        return AdminService._user_to_admin_response(target)
+
+    @staticmethod
+    def update_user_status(db: Session, actor: User, user_id: int, is_active: bool):
+        from fastapi import HTTPException, status as http_status
+        actor_role = (actor.role or "").strip().lower()
+        active_supers = AdminService._lock_active_super_admins(db)
+        target = db.query(User).filter(User.id == user_id).first()
+        if not target:
+            raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+        target_role = (target.role or "").strip().lower()
+        if actor_role != "super_admin" and target_role in {"admin", "super_admin"}:
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN,
+                detail="Only a Super Admin can change Admin or Super Admin account status.",
+            )
+        if actor.id == target.id and not is_active:
+            raise HTTPException(
+                status_code=http_status.HTTP_400_BAD_REQUEST,
+                detail="You cannot deactivate your own account.",
+            )
+        if target_role == "super_admin" and not is_active:
+            remaining = [u for u in active_supers if u.id != target.id]
+            if not remaining:
+                raise HTTPException(
+                    status_code=http_status.HTTP_409_CONFLICT,
+                    detail="Cannot deactivate the last active Super Admin account.",
+                )
+
+        old_active = bool(target.is_active)
+        target.is_active = bool(is_active)
+        AdminService._record_user_audit(
+            db, actor, target,
+            "USER_ACTIVATED" if is_active else "USER_DEACTIVATED",
+            old_values={"is_active": old_active},
+            new_values={"is_active": bool(is_active)},
+        )
+        db.commit()
+        db.refresh(target)
+        return AdminService._user_to_admin_response(target)
+
+    @staticmethod
+    def reset_user_password(db: Session, actor: User, user_id: int, new_password: str):
+        from fastapi import HTTPException, status as http_status
+        if (actor.role or "").strip().lower() != "super_admin":
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN,
+                detail="Only a Super Admin can reset account passwords.",
+            )
+        if not new_password or len(new_password) < 8:
+            raise HTTPException(
+                status_code=http_status.HTTP_400_BAD_REQUEST,
+                detail="New password must be at least 8 characters.",
+            )
+        target = db.query(User).filter(User.id == user_id).first()
+        if not target:
+            raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+        was_locked = bool(target.is_locked)
+        target.hashed_password = hash_password(new_password)
+        target.failed_attempts = 0
+        target.is_locked = False
+        AdminService._record_user_audit(
+            db, actor, target, "PASSWORD_RESET",
+            old_values={"is_locked": was_locked},
+            new_values={"password_reset": True, "is_locked": False},
+        )
+        db.commit()
+        db.refresh(target)
+        return {"success": True, "id": target.id, "email": target.email}
+
+    @staticmethod
+    def unlock_user(db: Session, actor: User, user_id: int):
+        from fastapi import HTTPException, status as http_status
+        actor_role = (actor.role or "").strip().lower()
+        target = db.query(User).filter(User.id == user_id).first()
+        if not target:
+            raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail="User not found.")
+
+        target_role = (target.role or "").strip().lower()
+        if actor_role != "super_admin" and target_role in {"admin", "super_admin"}:
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN,
+                detail="Only a Super Admin can unlock Admin or Super Admin accounts.",
+            )
+
+        was_locked = bool(target.is_locked)
+        target.is_locked = False
+        target.failed_attempts = 0
+        AdminService._record_user_audit(
+            db, actor, target, "USER_UNLOCKED",
+            old_values={"is_locked": was_locked},
+            new_values={"is_locked": False, "failed_attempts": 0},
+        )
+        db.commit()
+        db.refresh(target)
+        return AdminService._user_to_admin_response(target)
+
+    @staticmethod
+    def get_user_audit_logs(db: Session, limit: int = 100):
+        from server.models.user_audit import UserManagementAuditLog
+        from server.schemas.admin import UserAuditLogResponse
+
+        safe_limit = max(1, min(limit, 500))
+        logs = (
+            db.query(UserManagementAuditLog)
+            .order_by(UserManagementAuditLog.created_at.desc(), UserManagementAuditLog.id.desc())
+            .limit(safe_limit)
+            .all()
+        )
+        return [UserAuditLogResponse.model_validate(row) for row in logs]
 
     # ── Event Reports ─────────────────────────────────────────────────────
     @staticmethod

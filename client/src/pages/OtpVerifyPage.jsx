@@ -38,7 +38,7 @@ export default function OtpVerifyPage() {
         localStorage.setItem('ecopulse_user', JSON.stringify(res.data.user));
         const role = res.data.user?.role;
         if (role === 'driver') navigate('/driver');
-        else if (role === 'admin' || role === 'collector') navigate('/admin');
+        else if (['super_admin', 'admin', 'collector'].includes(role)) navigate('/admin');
         else navigate('/citizen');
         return;
       }

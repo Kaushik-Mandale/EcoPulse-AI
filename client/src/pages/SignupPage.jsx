@@ -9,7 +9,7 @@ const SignupPage = () => {
     localStorage.setItem('ecopulse_user', JSON.stringify(user));
     if (user?.role === 'driver') {
       navigate('/driver');
-    } else if (user?.role === 'admin' || user?.role === 'collector') {
+    } else if (['super_admin', 'admin', 'collector'].includes(user?.role)) {
       navigate('/admin');
     } else {
       navigate('/citizen');

@@ -44,7 +44,7 @@ function LandingPage() {
     localStorage.setItem('ecopulse_user', JSON.stringify(user));
     if (user?.role === 'driver') {
       navigate('/driver');
-    } else if (user?.role === 'admin' || user?.role === 'collector') {
+    } else if (['super_admin', 'admin', 'collector'].includes(user?.role)) {
       navigate('/admin');
     } else {
       navigate('/citizen');
@@ -102,7 +102,7 @@ function App() {
         <Route
           path="/citizen"
           element={
-            <ProtectedRoute allowedRoles={['citizen', 'admin']}>
+            <ProtectedRoute allowedRoles={['citizen', 'admin', 'super_admin']}>
               <DashboardPage />
             </ProtectedRoute>
           }
@@ -112,7 +112,7 @@ function App() {
         <Route
           path="/profile"
           element={
-            <ProtectedRoute allowedRoles={['citizen', 'admin']}>
+            <ProtectedRoute allowedRoles={['citizen', 'admin', 'super_admin']}>
               <DashboardPage initialTab="Profile" />
             </ProtectedRoute>
           }
@@ -120,7 +120,7 @@ function App() {
         <Route
           path="/settings"
           element={
-            <ProtectedRoute allowedRoles={['citizen', 'admin']}>
+            <ProtectedRoute allowedRoles={['citizen', 'admin', 'super_admin']}>
               <DashboardPage initialTab="Settings" />
             </ProtectedRoute>
           }
@@ -130,7 +130,7 @@ function App() {
         <Route
           path="/admin"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'collector']}>
+            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'collector']}>
               <AdminDashboardPage />
             </ProtectedRoute>
           }
@@ -139,7 +139,7 @@ function App() {
         <Route
           path="/analytics"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'collector']}>
+            <ProtectedRoute allowedRoles={['super_admin', 'admin']}>
               <AdminDashboardPage initialTab="Analytics" />
             </ProtectedRoute>
           }
@@ -147,15 +147,15 @@ function App() {
         <Route
           path="/users"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'collector']}>
-              <AdminDashboardPage initialTab="Drivers" />
+            <ProtectedRoute allowedRoles={['super_admin', 'admin']}>
+              <AdminDashboardPage initialTab="Users" />
             </ProtectedRoute>
           }
         />
         <Route
           path="/complaints"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'collector']}>
+            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'collector']}>
               <AdminDashboardPage initialTab="Complaints" />
             </ProtectedRoute>
           }
@@ -163,7 +163,7 @@ function App() {
         <Route
           path="/vehicles"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'collector']}>
+            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'collector']}>
               <AdminDashboardPage initialTab="Drivers" />
             </ProtectedRoute>
           }
@@ -171,7 +171,7 @@ function App() {
         <Route
           path="/wards"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'collector']}>
+            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'collector']}>
               <AdminDashboardPage initialTab="Smart Bins" />
             </ProtectedRoute>
           }
@@ -179,7 +179,7 @@ function App() {
         <Route
           path="/reports"
           element={
-            <ProtectedRoute allowedRoles={['admin', 'collector']}>
+            <ProtectedRoute allowedRoles={['super_admin', 'admin', 'collector']}>
               <AdminDashboardPage initialTab="Reports" />
             </ProtectedRoute>
           }
@@ -189,7 +189,7 @@ function App() {
         <Route
           path="/driver"
           element={
-            <ProtectedRoute allowedRoles={['driver', 'admin']}>
+            <ProtectedRoute allowedRoles={['driver', 'admin', 'super_admin']}>
               <DriverDashboardPage />
             </ProtectedRoute>
           }

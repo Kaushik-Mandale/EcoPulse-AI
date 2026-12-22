@@ -171,13 +171,59 @@ class BroadcastRequest(BaseModel):
 class AdminUserResponse(BaseModel):
     id: int
     full_name: str
-    email: str
+    email: Optional[str] = None
     role: str
     ward: Optional[str] = None
     phone: Optional[str] = None
     employee_id: Optional[str] = None
-    eco_coins: int
+    eco_coins: int = 0
     is_active: bool
+    is_locked: bool = False
+    failed_attempts: int = 0
+    created_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AdminUserCreate(BaseModel):
+    full_name: str
+    email: str
+    password: str
+    role: str
+    ward: Optional[str] = None
+    phone: Optional[str] = None
+    employee_id: Optional[str] = None
+
+
+class AdminUserUpdate(BaseModel):
+    full_name: Optional[str] = None
+    ward: Optional[str] = None
+    phone: Optional[str] = None
+    employee_id: Optional[str] = None
+
+
+class AdminUserRoleUpdate(BaseModel):
+    role: str
+
+
+class AdminUserStatusUpdate(BaseModel):
+    is_active: bool
+
+
+class AdminPasswordResetRequest(BaseModel):
+    new_password: str
+
+
+class UserAuditLogResponse(BaseModel):
+    id: int
+    actor_user_id: Optional[int] = None
+    actor_email: Optional[str] = None
+    actor_role: Optional[str] = None
+    target_user_id: Optional[int] = None
+    target_email: Optional[str] = None
+    action: str
+    old_values: Optional[dict] = None
+    new_values: Optional[dict] = None
     created_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
