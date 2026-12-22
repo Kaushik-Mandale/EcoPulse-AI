@@ -10,6 +10,7 @@ import {
 import { getCurrentUser, logoutUser } from '../services/authService';
 import ProfileModal from '../components/ProfileModal';
 import InteractiveMap from '../components/InteractiveMap';
+import UserManagementTab from '../components/admin/UserManagementTab';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   LayoutDashboard,
@@ -266,10 +267,12 @@ const AdminDashboardPage = ({ initialTab = 'Dashboard' }) => {
   const inProgressPct = totalComplaints > 0 ? (inProgressCount / totalComplaints) * 100 : 0;
   const completedPct = totalComplaints > 0 ? (completedCount / totalComplaints) * 100 : 0;
 
+  const isAdminOrSuperAdmin = ['super_admin', 'admin'].includes((user?.role || '').toLowerCase());
   const sidebarNavItems = [
     { name: 'Dashboard', icon: 'dashboard' },
     { name: 'Complaints', icon: 'report_problem' },
     { name: 'Events', icon: 'event' },
+    ...(isAdminOrSuperAdmin ? [{ name: 'Users', icon: 'manage_accounts' }] : []),
     { name: 'Drivers', icon: 'local_shipping' },
     { name: 'Bins', icon: 'delete' },
     { name: 'Reports', icon: 'assessment' },
@@ -285,6 +288,8 @@ const AdminDashboardPage = ({ initialTab = 'Dashboard' }) => {
         return 'Municipal Complaints Management';
       case 'Events':
         return 'Event Registrations (WhatsApp Flow)';
+      case 'Users':
+        return 'User & Role Management';
       case 'Drivers':
         return 'Municipal Fleet & Driver Directory';
       case 'Bins':
@@ -1916,6 +1921,11 @@ const AdminDashboardPage = ({ initialTab = 'Dashboard' }) => {
                 </div>
               </div>
             </div>
+          )}
+
+          {/* USER MANAGEMENT VIEW (Admin & Super Admin only) */}
+          {activeTab === 'Users' && isAdminOrSuperAdmin && (
+            <UserManagementTab currentUser={user} />
           )}
 
           {/* 7. NOTIFICATIONS VIEW */}

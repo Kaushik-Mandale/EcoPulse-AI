@@ -12,6 +12,12 @@ from server.models.user import User
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 # 24 hours
 
+VALID_ROLES = frozenset({"super_admin", "admin", "collector", "driver", "citizen"})
+SUPER_ADMIN_ROLES = frozenset({"super_admin"})
+ADMIN_ROLES = frozenset({"super_admin", "admin"})
+OPERATIONS_ROLES = frozenset({"super_admin", "admin", "collector"})
+DRIVER_ROLES = frozenset({"super_admin", "admin", "driver"})
+
 def get_jwt_secret() -> str:
     secret = os.getenv("SECRET_KEY", "").strip()
     if secret:
@@ -65,20 +71,60 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
             detail="Could not validate credentials. Authorization required.",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    return user
-
-def get_current_admin_user(current_user: User = Depends(get_current_user)) -> User:
-    if not current_user or current_user.role.lower() not in ["admin", "collector"]:
+    if getattr(user, "is_locked", False) or not getattr(user, "is_active", True):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access forbidden: Admin or Collector privileges required."
+            detail="Your account is locked or deactivated. Please contact an administrator.",
+        )
+    return user
+
+
+def require_roles(*allowed_roles: str):
+    normalized = frozenset(r.lower() for r in allowed_roles)
+
+    def _dependency(current_user: User = Depends(get_current_user)) -> User:
+        role = (current_user.role or "").strip().lower()
+        if role not in normalized:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access forbidden: insufficient role privileges.",
+            )
+        return current_user
+
+    return _dependency
+
+
+def get_current_super_admin_user(current_user: User = Depends(get_current_user)) -> User:
+    if not current_user or (current_user.role or "").strip().lower() not in SUPER_ADMIN_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: Super Admin privileges required.",
         )
     return current_user
 
-def get_current_driver_user(current_user: User = Depends(get_current_user)) -> User:
-    if not current_user or current_user.role.lower() not in ["driver", "admin"]:
+
+def get_current_admin_user(current_user: User = Depends(get_current_user)) -> User:
+    if not current_user or (current_user.role or "").strip().lower() not in ADMIN_ROLES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access forbidden: Driver privileges required."
+            detail="Access forbidden: Admin privileges required.",
+        )
+    return current_user
+
+
+def get_current_operations_user(current_user: User = Depends(get_current_user)) -> User:
+    if not current_user or (current_user.role or "").strip().lower() not in OPERATIONS_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: Operational staff privileges required.",
+        )
+    return current_user
+
+
+def get_current_driver_user(current_user: User = Depends(get_current_user)) -> User:
+    if not current_user or (current_user.role or "").strip().lower() not in DRIVER_ROLES:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access forbidden: Driver privileges required.",
         )
     return current_user

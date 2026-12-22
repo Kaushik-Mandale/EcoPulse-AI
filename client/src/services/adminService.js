@@ -236,12 +236,52 @@ export const markNotificationRead = async (notificationId) => {
 // User Management
 // ─────────────────────────────────────────────────────────────────────────────
 
-export const fetchAllUsers = async () => {
+export const fetchAllUsers = async (params = {}) => {
   try {
-    const response = await api.get('/admin/users');
+    const response = await api.get('/admin/users', { params });
     return response.data;
   } catch (error) {
     console.warn('Error fetching all users:', error.message);
+    return [];
+  }
+};
+
+export const createAdminUser = async (payload) => {
+  const response = await api.post('/admin/users', payload);
+  return response.data;
+};
+
+export const updateAdminUser = async (userId, payload) => {
+  const response = await api.patch(`/admin/users/${userId}`, payload);
+  return response.data;
+};
+
+export const updateAdminUserRole = async (userId, role) => {
+  const response = await api.patch(`/admin/users/${userId}/role`, { role });
+  return response.data;
+};
+
+export const updateAdminUserStatus = async (userId, isActive) => {
+  const response = await api.patch(`/admin/users/${userId}/status`, { is_active: isActive });
+  return response.data;
+};
+
+export const resetAdminUserPassword = async (userId, newPassword) => {
+  const response = await api.post(`/admin/users/${userId}/reset-password`, { new_password: newPassword });
+  return response.data;
+};
+
+export const unlockAdminUser = async (userId) => {
+  const response = await api.post(`/admin/users/${userId}/unlock`);
+  return response.data;
+};
+
+export const fetchUserAuditLogs = async (limit = 100) => {
+  try {
+    const response = await api.get('/admin/users/audit-logs', { params: { limit } });
+    return response.data;
+  } catch (error) {
+    console.warn('Error fetching user audit logs:', error.message);
     return [];
   }
 };

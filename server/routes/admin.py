@@ -1,6 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, status, Response
 from sqlalchemy.orm import Session
-from typing import List
+from typing import List, Optional
 
 from server.database.db import get_db
 from server.schemas.admin import (
@@ -10,12 +10,18 @@ from server.schemas.admin import (
     BinTelemetrySummary, BinFillUpdate, BinResponse,
     AnalyticsResponse,
     NotificationResponse, BroadcastRequest,
-    AdminUserResponse
+    AdminUserResponse, AdminUserCreate, AdminUserUpdate,
+    AdminUserRoleUpdate, AdminUserStatusUpdate,
+    AdminPasswordResetRequest, UserAuditLogResponse,
 )
 from server.schemas.complaint import ComplaintResponse
 from server.services.admin_service import AdminService
 from server.services.complaint_service import ComplaintService
-from server.utils.security import get_current_admin_user
+from server.utils.security import (
+    get_current_admin_user,
+    get_current_operations_user,
+    get_current_super_admin_user,
+)
 from server.models.user import User
 
 router = APIRouter(prefix="/api/admin", tags=["Admin Operations"])
@@ -28,7 +34,7 @@ router = APIRouter(prefix="/api/admin", tags=["Admin Operations"])
 @router.get("/metrics", response_model=AdminMetricsResponse)
 def get_admin_metrics(
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_user)
+    current_admin: User = Depends(get_current_operations_user)
 ):
     """Returns real-time dashboard KPIs: complaint counts, resolution rate, active trucks, ward performance."""
     return AdminService.get_dashboard_metrics(db)
@@ -41,7 +47,7 @@ def get_admin_metrics(
 @router.get("/complaints", response_model=List[ComplaintResponse])
 def get_admin_complaints(
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_user)
+    current_admin: User = Depends(get_current_operations_user)
 ):
     """Returns all complaints visible to admin (all statuses, all wards)."""
     return ComplaintService.get_all_complaints(db)
@@ -51,7 +57,7 @@ def get_admin_complaints(
 def assign_task(
     payload: AssignTaskRequest,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_user)
+    current_admin: User = Depends(get_current_operations_user)
 ):
     """Assigns a driver to a complaint, updates status to In Progress."""
     try:
@@ -65,7 +71,7 @@ def update_complaint_status(
     complaint_db_id: int,
     payload: ComplaintStatusUpdate,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_user)
+    current_admin: User = Depends(get_current_operations_user)
 ):
     """Admin updates the status of any complaint (Pending → In Progress → Completed)."""
     valid_statuses = ["Pending", "In Progress", "Completed"]
@@ -106,7 +112,7 @@ def export_complaints_csv(
 @router.get("/drivers", response_model=List[AdminDriverResponse])
 def get_all_drivers(
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_user)
+    current_admin: User = Depends(get_current_operations_user)
 ):
     """Returns all drivers and collectors with their task stats and profile data."""
     return AdminService.get_all_drivers(db)
@@ -145,7 +151,7 @@ def update_driver_status(
 @router.get("/bins", response_model=BinTelemetrySummary)
 def get_bin_telemetry(
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_user)
+    current_admin: User = Depends(get_current_operations_user)
 ):
     """Returns smart bin telemetry: fill levels, capacities, locations, critical alerts."""
     return AdminService.get_bin_telemetry(db)
@@ -156,7 +162,7 @@ def update_bin(
     bin_id: int,
     payload: BinFillUpdate,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_user)
+    current_admin: User = Depends(get_current_operations_user)
 ):
     """Admin updates a bin's fill level (e.g., after manual collection or sensor sync)."""
     return AdminService.update_bin_fill(db, bin_id, payload.fill_level_pct, payload.is_active)
@@ -230,21 +236,98 @@ def mark_notification_read(
 
 @router.get("/users", response_model=List[AdminUserResponse])
 def get_all_users(
+    search: Optional[str] = Query(None),
+    role: Optional[str] = Query(None),
+    is_active: Optional[bool] = Query(None),
     db: Session = Depends(get_db),
     current_admin: User = Depends(get_current_admin_user)
 ):
-    """Returns all users in the system (citizens, drivers, collectors, admins)."""
-    return AdminService.get_all_users(db)
+    """Returns users in the system with optional search/role/status filtering (Admin & Super Admin)."""
+    return AdminService.get_all_users(db, search=search, role=role, is_active=is_active)
+
+
+@router.get("/users/audit-logs", response_model=List[UserAuditLogResponse])
+def get_user_audit_logs(
+    limit: int = Query(100, ge=1, le=500),
+    db: Session = Depends(get_db),
+    current_super_admin: User = Depends(get_current_super_admin_user)
+):
+    """Returns append-only user-management audit history (Super Admin only)."""
+    return AdminService.get_user_audit_logs(db, limit=limit)
+
+
+@router.post("/users", response_model=AdminUserResponse, status_code=status.HTTP_201_CREATED)
+def create_user(
+    payload: AdminUserCreate,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user)
+):
+    """Creates a user account enforcing role-based permission hierarchy."""
+    return AdminService.create_user(db, current_admin, payload)
+
+
+@router.patch("/users/{user_id}", response_model=AdminUserResponse)
+def update_user(
+    user_id: int,
+    payload: AdminUserUpdate,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user)
+):
+    """Updates user profile fields (Admin cannot modify Admin/Super Admin)."""
+    return AdminService.update_user(db, current_admin, user_id, payload)
+
+
+@router.patch("/users/{user_id}/role", response_model=AdminUserResponse)
+def update_user_role(
+    user_id: int,
+    payload: AdminUserRoleUpdate,
+    db: Session = Depends(get_db),
+    current_super_admin: User = Depends(get_current_super_admin_user)
+):
+    """Changes a user's role (Super Admin only)."""
+    return AdminService.update_user_role(db, current_super_admin, user_id, payload.role)
+
+
+@router.patch("/users/{user_id}/status", response_model=AdminUserResponse)
+def update_user_status(
+    user_id: int,
+    payload: AdminUserStatusUpdate,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user)
+):
+    """Activates or deactivates a user account with last-Super-Admin protection."""
+    return AdminService.update_user_status(db, current_admin, user_id, payload.is_active)
+
+
+@router.post("/users/{user_id}/reset-password")
+def reset_user_password(
+    user_id: int,
+    payload: AdminPasswordResetRequest,
+    db: Session = Depends(get_db),
+    current_super_admin: User = Depends(get_current_super_admin_user)
+):
+    """Resets a user's password securely using bcrypt (Super Admin only)."""
+    return AdminService.reset_user_password(db, current_super_admin, user_id, payload.new_password)
+
+
+@router.post("/users/{user_id}/unlock", response_model=AdminUserResponse)
+def unlock_user(
+    user_id: int,
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user)
+):
+    """Unlocks a locked account and clears failed login attempts."""
+    return AdminService.unlock_user(db, current_admin, user_id)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Event Registrations (Admin view)
+# Event Registrations (Admin & Operations view)
 # ─────────────────────────────────────────────────────────────────────────────
 
 @router.get("/event-reports")
 def get_event_reports(
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_user)
+    current_admin: User = Depends(get_current_operations_user)
 ):
     """Returns all citizen event registrations submitted via WhatsApp Flow or chat."""
     return AdminService.get_event_reports(db)
@@ -255,7 +338,7 @@ def update_event_report_status(
     event_id: int,
     payload: dict,
     db: Session = Depends(get_db),
-    current_admin: User = Depends(get_current_admin_user)
+    current_admin: User = Depends(get_current_operations_user)
 ):
     """Admin updates the approval status of an event registration."""
     valid_statuses = {"pending_approval", "submitted", "approved", "rejected", "completed"}
