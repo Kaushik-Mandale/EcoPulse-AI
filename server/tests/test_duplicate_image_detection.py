@@ -1,0 +1,622 @@
+"""Tests for lightweight SHA-256 + pHash duplicate image detection (ImageGuard).
+
+Recovered from reviewed commit 94e1ea6 and adapted to current origin/main:
+- ward-based driver assignment (linked User ward + matching driver)
+- migration 013 schema
+- waste photo → location path only (no interactive general-complaint ImageGuard)
+- R2 stable references preserved
+"""
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+import io
+import json
+import uuid
+from unittest.mock import MagicMock
+import pytest
+from PIL import Image, ImageDraw
+from sqlalchemy import inspect, text
+
+from server.database.db import Base, SessionLocal, engine
+from server.models.complaint import Complaint
+from server.models.task import DriverTask
+from server.models.user import User
+from server.models.whatsapp_session import WhatsAppCitizen, WhatsAppProcessedMessage
+import server.services.whatsapp_service as whatsapp_service_mod
+from server.services.duplicate_image_service import (
+    MAX_PHASH_IMAGE_PIXELS,
+    _advisory_lock_key,
+    acquire_duplicate_advisory_locks,
+    compute_image_hashes,
+    compute_phash,
+    compute_sha256,
+    find_duplicate_complaint,
+    phash_hamming_distance,
+)
+from server.services.whatsapp_service import WhatsAppService
+from server.services.media_storage import R2MediaStorage, set_media_storage
+from server.utils.security import hash_password
+
+
+def _make_test_image_bytes(*, pattern: str = "A", size=(256, 256), fmt="JPEG", quality=92) -> bytes:
+    img = Image.new("RGB", (256, 256), (240, 240, 240))
+    draw = ImageDraw.Draw(img)
+    if pattern == "A":
+        draw.rectangle([16, 16, 128, 220], fill=(20, 120, 60))
+        draw.ellipse([140, 30, 240, 140], fill=(200, 60, 40))
+        draw.polygon([(40, 240), (140, 160), (240, 240)], fill=(30, 80, 180))
+    elif pattern == "B":
+        draw.rectangle([0, 0, 255, 80], fill=(255, 220, 0))
+        draw.rectangle([0, 81, 255, 170], fill=(10, 10, 10))
+        draw.ellipse([20, 180, 100, 250], fill=(255, 0, 200))
+    if size != (256, 256):
+        img = img.resize(size, Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    img.save(buf, format=fmt, quality=quality)
+    return buf.getvalue()
+
+
+@pytest.fixture
+def db():
+    Base.metadata.create_all(bind=engine)
+    if engine.dialect.name == "sqlite":
+        insp = inspect(engine)
+        if "complaints" in insp.get_table_names():
+            cols = {c["name"] for c in insp.get_columns("complaints")}
+            with engine.connect() as conn:
+                if "image_sha256" not in cols:
+                    conn.execute(text("ALTER TABLE complaints ADD COLUMN image_sha256 VARCHAR(64)"))
+                if "image_phash" not in cols:
+                    conn.execute(text("ALTER TABLE complaints ADD COLUMN image_phash VARCHAR(32)"))
+                if "duplicate_of_complaint_id" not in cols:
+                    conn.execute(text("ALTER TABLE complaints ADD COLUMN duplicate_of_complaint_id INTEGER"))
+                if "duplicate_match_type" not in cols:
+                    conn.execute(text("ALTER TABLE complaints ADD COLUMN duplicate_match_type VARCHAR(20)"))
+                if "duplicate_review_status" not in cols:
+                    conn.execute(text("ALTER TABLE complaints ADD COLUMN duplicate_review_status VARCHAR(20)"))
+                conn.commit()
+    session = SessionLocal()
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@pytest.fixture
+def sent_messages(monkeypatch):
+    messages = []
+
+    def _capture(to_phone, message_text, buttons=None, interactive=None):
+        messages.append({"to": to_phone, "text": message_text, "interactive": interactive})
+        return {"status": "simulated"}
+
+    monkeypatch.setattr(WhatsAppService, "send_meta_whatsapp", staticmethod(_capture))
+    monkeypatch.setattr(
+        WhatsAppService,
+        "send_meta_location_request",
+        staticmethod(lambda to_phone, body_text: messages.append({"to": to_phone, "text": body_text, "location_request": True}) or {"status": "simulated"}),
+    )
+    return messages
+
+
+@pytest.fixture(autouse=True)
+def mocked_r2_storage():
+    """Satisfy current main's private R2 requirement without live credentials."""
+    mock_s3 = MagicMock()
+    storage = R2MediaStorage(
+        account_id="mock-account",
+        bucket_name="ecopulse-media",
+        access_key_id="mock-key",
+        secret_access_key="mock-secret",
+        s3_client=mock_s3,
+    )
+    set_media_storage(storage)
+    yield storage, mock_s3
+    set_media_storage(None)
+
+
+@pytest.fixture
+def ward_driver(db):
+    """Eligible driver matched to Ward 12 for current main assignment rules."""
+    email = f"imgguard-driver-{uuid.uuid4().hex[:8]}@test.local"
+    driver = User(
+        email=email,
+        hashed_password=hash_password("TestPass123!"),
+        full_name="ImageGuard Test Driver",
+        phone=f"98{uuid.uuid4().int % 10**8:08d}",
+        role="driver",
+        employee_id=f"EMP-IG-{uuid.uuid4().hex[:6].upper()}",
+        ward="Ward 12",
+        is_active=True,
+        is_locked=False,
+        is_verified=True,
+        account_status="active",
+    )
+    db.add(driver)
+    db.commit()
+    db.refresh(driver)
+    yield driver
+    db.query(DriverTask).filter(DriverTask.driver_id == driver.id).delete(synchronize_session=False)
+    db.query(User).filter(User.id == driver.id).delete(synchronize_session=False)
+    db.commit()
+
+
+@pytest.fixture
+def citizen(db, ward_driver):
+    """Linked WhatsApp citizen whose profile ward is Ward 12 (assignment authority)."""
+    run_id = uuid.uuid4().hex[:10]
+    phone = f"91{int(run_id, 16) % 10**10:010d}"
+    short_phone = phone[2:] if phone.startswith("91") and len(phone) == 12 else phone
+
+    linked_user = User(
+        email=f"imgguard-citizen-{run_id}@test.local",
+        hashed_password=hash_password("TestPass123!"),
+        full_name="Duplicate Test Citizen",
+        phone=short_phone,
+        role="citizen",
+        ward="Ward 12",
+        is_active=True,
+        is_locked=False,
+        is_verified=True,
+        account_status="active",
+    )
+    db.add(linked_user)
+    db.flush()
+
+    c = WhatsAppCitizen(
+        phone_number=phone,
+        full_name="Duplicate Test Citizen",
+        ward="Ward 12",
+        user_id=linked_user.id,
+        is_authorized=True,
+        preferred_language="en",
+        conversation_state="IDLE",
+        pending_complaint_data=None,
+    )
+    db.add(c)
+    db.commit()
+    db.refresh(c)
+    yield c
+    comp_ids = [r[0] for r in db.query(Complaint.id).filter(Complaint.whatsapp_citizen_id == c.id).all()]
+    if comp_ids:
+        db.query(DriverTask).filter(DriverTask.complaint_id.in_(comp_ids)).delete(synchronize_session=False)
+        db.query(Complaint).filter(Complaint.id.in_(comp_ids)).delete(synchronize_session=False)
+    db.query(WhatsAppProcessedMessage).filter(WhatsAppProcessedMessage.phone_number == c.phone_number).delete(synchronize_session=False)
+    db.query(WhatsAppCitizen).filter(WhatsAppCitizen.id == c.id).delete(synchronize_session=False)
+    db.query(User).filter(User.id == linked_user.id).delete(synchronize_session=False)
+    db.commit()
+
+
+def _submit_waste_with_hashes(db, citizen, *, sha256, phash, lat, lng, image_url, waste_type="Mixed Municipal Waste"):
+    citizen.conversation_state = "AWAITING_LOCATION"
+    citizen.pending_complaint_data = json.dumps({
+        "flow": "waste",
+        "image_url": image_url,
+        "sha256": sha256,
+        "phash": phash,
+        "waste_type": waste_type,
+    })
+    db.commit()
+    return WhatsAppService.handle_incoming_message(
+        db=db,
+        sender_phone=citizen.phone_number,
+        message_type="location",
+        latitude=lat,
+        longitude=lng,
+        message_id=f"wamid.dup_{uuid.uuid4().hex}",
+    )
+
+
+def test_missing_or_corrupt_image_bytes_handled_safely():
+    assert compute_sha256(b"") is None
+    assert compute_sha256(None) is None
+    assert compute_phash(b"") is None
+    assert compute_phash(None) is None
+    assert compute_phash(b"not-a-valid-image-payload") is None
+    assert phash_hamming_distance("invalid", "abcd") is None
+
+
+def test_identical_images_linked_without_duplicate_driver_task(db, citizen, sent_messages):
+    img_bytes = _make_test_image_bytes(pattern="A")
+    sha, ph = compute_image_hashes(img_bytes)
+    assert sha and ph
+
+    r1 = _submit_waste_with_hashes(db, citizen, sha256=sha, phash=ph, lat=20.9042, lng=74.7749, image_url="r2:complaints/dup_orig.jpg")
+    r2 = _submit_waste_with_hashes(db, citizen, sha256=sha, phash=ph, lat=20.9042, lng=74.7749, image_url="r2:complaints/dup_copy.jpg")
+    assert r1["status"] == "complaint_created"
+    assert r2["status"] == "complaint_created"
+
+    c1 = db.query(Complaint).filter(Complaint.tracking_number == r1["ticket"]).one()
+    c2 = db.query(Complaint).filter(Complaint.tracking_number == r2["ticket"]).one()
+    assert c1.duplicate_of_complaint_id is None
+    assert c2.duplicate_of_complaint_id == c1.id
+    assert c2.duplicate_match_type == "exact_sha256"
+    assert c2.duplicate_review_status == "linked_duplicate"
+    assert c2.image_url == "r2:complaints/dup_copy.jpg"
+
+    assert db.query(DriverTask).filter(DriverTask.complaint_id == c1.id).count() == 1
+    assert db.query(DriverTask).filter(DriverTask.complaint_id == c2.id).count() == 0
+
+    assert sha not in r2["reply"]
+    assert ph not in r2["reply"]
+
+
+def test_linked_duplicate_of_unassigned_canonical_remains_unassigned(db, citizen, sent_messages):
+    sha, ph = compute_image_hashes(_make_test_image_bytes(pattern="A"))
+    canonical = Complaint(
+        tracking_number=f"DHL-2026-W12-CAN{uuid.uuid4().hex[:5].upper()}",
+        whatsapp_citizen_id=citizen.id,
+        ward="Ward 12",
+        location_address="Block 12, Dhule",
+        latitude=20.9042,
+        longitude=74.7749,
+        waste_type="Mixed Municipal Waste",
+        description="Unassigned canonical complaint",
+        image_url="r2:complaints/unassigned_canonical.jpg",
+        image_sha256=sha,
+        image_phash=ph,
+        status="Pending",
+    )
+    db.add(canonical)
+    db.commit()
+    db.refresh(canonical)
+
+    duplicate_result = _submit_waste_with_hashes(
+        db,
+        citizen,
+        sha256=sha,
+        phash=ph,
+        lat=20.9042,
+        lng=74.7749,
+        image_url="r2:complaints/unassigned_duplicate.jpg",
+    )
+    assert duplicate_result["status"] == "complaint_created"
+    assert duplicate_result["ticket"]
+    assert duplicate_result["ticket"] in duplicate_result["reply"]
+    assert sent_messages[-1]["text"] == duplicate_result["reply"]
+
+    db.refresh(canonical)
+    duplicate = db.query(Complaint).filter(
+        Complaint.tracking_number == duplicate_result["ticket"]
+    ).one()
+    assert duplicate.duplicate_of_complaint_id == canonical.id
+    assert duplicate.assigned_driver_id is None
+    assert duplicate.assigned_driver_name is None
+    assert db.query(DriverTask).filter(DriverTask.complaint_id == duplicate.id).count() == 0
+    assert canonical.assigned_driver_id is None
+    assert canonical.assigned_driver_name is None
+
+
+def test_resized_compressed_image_same_location_and_category_links(db, citizen, sent_messages):
+    orig = _make_test_image_bytes(pattern="A", size=(256, 256), quality=95)
+    resized = _make_test_image_bytes(pattern="A", size=(128, 128), quality=55)
+    sha1, ph1 = compute_image_hashes(orig)
+    sha2, ph2 = compute_image_hashes(resized)
+    assert sha1 != sha2
+    assert ph1 and ph2
+
+    r1 = _submit_waste_with_hashes(db, citizen, sha256=sha1, phash=ph1, lat=20.9042, lng=74.7749, image_url="r2:complaints/phash_orig.jpg")
+    r2 = _submit_waste_with_hashes(db, citizen, sha256=sha2, phash=ph2, lat=20.9043, lng=74.7750, image_url="r2:complaints/phash_resized.jpg")
+    assert r1["status"] == "complaint_created"
+    assert r2["status"] == "complaint_created"
+
+    c1 = db.query(Complaint).filter(Complaint.tracking_number == r1["ticket"]).one()
+    c2 = db.query(Complaint).filter(Complaint.tracking_number == r2["ticket"]).one()
+    assert c2.duplicate_of_complaint_id == c1.id
+    assert c2.duplicate_match_type == "probable_phash"
+    assert c2.duplicate_review_status == "linked_duplicate"
+    assert db.query(DriverTask).filter(DriverTask.complaint_id == c2.id).count() == 0
+
+
+def test_different_images_do_not_match(db, citizen, sent_messages):
+    sha_a, ph_a = compute_image_hashes(_make_test_image_bytes(pattern="A"))
+    sha_b, ph_b = compute_image_hashes(_make_test_image_bytes(pattern="B"))
+    r1 = _submit_waste_with_hashes(db, citizen, sha256=sha_a, phash=ph_a, lat=20.9042, lng=74.7749, image_url="r2:complaints/a.jpg")
+    r2 = _submit_waste_with_hashes(db, citizen, sha256=sha_b, phash=ph_b, lat=20.9042, lng=74.7749, image_url="r2:complaints/b.jpg")
+    c1 = db.query(Complaint).filter(Complaint.tracking_number == r1["ticket"]).one()
+    c2 = db.query(Complaint).filter(Complaint.tracking_number == r2["ticket"]).one()
+    assert c2.duplicate_of_complaint_id is None
+    assert c2.duplicate_match_type is None
+    assert db.query(DriverTask).filter(DriverTask.complaint_id == c1.id).count() == 1
+    assert db.query(DriverTask).filter(DriverTask.complaint_id == c2.id).count() == 1
+
+
+def test_similar_image_different_location_flagged_for_review(db, citizen, sent_messages):
+    img = _make_test_image_bytes(pattern="A")
+    sha, ph = compute_image_hashes(img)
+    r1 = _submit_waste_with_hashes(db, citizen, sha256=sha, phash=ph, lat=20.9042, lng=74.7749, image_url="r2:complaints/loc1.jpg")
+    r2 = _submit_waste_with_hashes(db, citizen, sha256=sha, phash=ph, lat=20.9500, lng=74.7749, image_url="r2:complaints/loc2.jpg")
+    c2 = db.query(Complaint).filter(Complaint.tracking_number == r2["ticket"]).one()
+    assert c2.duplicate_of_complaint_id is None
+    assert c2.duplicate_match_type == "exact_sha256"
+    assert c2.duplicate_review_status == "needs_review"
+    assert db.query(DriverTask).filter(DriverTask.complaint_id == c2.id).count() == 1
+
+
+def test_similar_image_different_category_flagged_for_review(db, citizen, sent_messages):
+    img = _make_test_image_bytes(pattern="A")
+    sha, ph = compute_image_hashes(img)
+    r1 = _submit_waste_with_hashes(db, citizen, sha256=sha, phash=ph, lat=20.9042, lng=74.7749, image_url="r2:complaints/cat1.jpg", waste_type="Mixed Municipal Waste")
+    r2 = _submit_waste_with_hashes(db, citizen, sha256=sha, phash=ph, lat=20.9042, lng=74.7749, image_url="r2:complaints/cat2.jpg", waste_type="Plastic Waste")
+    c2 = db.query(Complaint).filter(Complaint.tracking_number == r2["ticket"]).one()
+    assert c2.duplicate_of_complaint_id is None
+    assert c2.duplicate_match_type == "exact_sha256"
+    assert c2.duplicate_review_status == "needs_review"
+    assert db.query(DriverTask).filter(DriverTask.complaint_id == c2.id).count() == 1
+
+
+def test_detection_window_ignores_submissions_older_than_30_days(db, citizen):
+    sha, ph = compute_image_hashes(_make_test_image_bytes(pattern="A"))
+    old = Complaint(
+        tracking_number=f"DHL-2026-W12-OLD{uuid.uuid4().hex[:5].upper()}",
+        whatsapp_citizen_id=citizen.id,
+        ward="Ward 12",
+        location_address="Old Road, Dhule",
+        latitude=20.9042,
+        longitude=74.7749,
+        waste_type="Mixed Municipal Waste",
+        description="Old complaint",
+        image_url="r2:complaints/old.jpg",
+        image_sha256=sha,
+        image_phash=ph,
+        status="Pending",
+    )
+    db.add(old)
+    db.commit()
+    old.created_at = datetime.now(timezone.utc) - timedelta(days=31)
+    db.commit()
+
+    res = find_duplicate_complaint(
+        db,
+        image_sha256=sha,
+        image_phash=ph,
+        latitude=20.9042,
+        longitude=74.7749,
+        category="Mixed Municipal Waste",
+    )
+    assert res.action == "none"
+    assert res.matched_complaint is None
+
+
+def test_concurrent_duplicate_checks_collapse_onto_single_canonical(db, citizen, sent_messages):
+    sha, ph = compute_image_hashes(_make_test_image_bytes(pattern="A"))
+    r1 = _submit_waste_with_hashes(db, citizen, sha256=sha, phash=ph, lat=20.9042, lng=74.7749, image_url="r2:complaints/conc0.jpg")
+    canonical = db.query(Complaint).filter(Complaint.tracking_number == r1["ticket"]).one()
+
+    def _check_once(_idx):
+        local_db = SessionLocal()
+        try:
+            return find_duplicate_complaint(
+                local_db,
+                image_sha256=sha,
+                image_phash=ph,
+                latitude=20.9042,
+                longitude=74.7749,
+                category="Mixed Municipal Waste",
+            )
+        finally:
+            local_db.close()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_check_once, range(4)))
+
+    assert all(
+        r.action == "link" and r.match_type == "exact_sha256" and r.matched_complaint.id == canonical.id
+        for r in results
+    )
+    assert db.query(DriverTask).filter(DriverTask.complaint_id == canonical.id).count() == 1
+
+
+def test_exact_sha256_incompatible_category_flagged_for_review(db, citizen, sent_messages):
+    sha, ph = compute_image_hashes(_make_test_image_bytes(pattern="A"))
+    r1 = _submit_waste_with_hashes(db, citizen, sha256=sha, phash=ph, lat=20.9042, lng=74.7749, image_url="r2:complaints/ecat1.jpg", waste_type="Mixed Municipal Waste")
+    existing = db.query(Complaint).filter(Complaint.tracking_number == r1["ticket"]).one()
+    res = find_duplicate_complaint(
+        db,
+        image_sha256=sha,
+        image_phash=ph,
+        latitude=20.9042,
+        longitude=74.7749,
+        category="E-Waste",
+    )
+    assert res.match_type == "exact_sha256"
+    assert res.action == "review"
+    assert res.matched_complaint.id == existing.id
+
+
+def test_exact_sha256_distant_location_flagged_for_review(db, citizen, sent_messages):
+    sha, ph = compute_image_hashes(_make_test_image_bytes(pattern="A"))
+    r1 = _submit_waste_with_hashes(db, citizen, sha256=sha, phash=ph, lat=20.9042, lng=74.7749, image_url="r2:complaints/edist1.jpg")
+    existing = db.query(Complaint).filter(Complaint.tracking_number == r1["ticket"]).one()
+    res = find_duplicate_complaint(
+        db,
+        image_sha256=sha,
+        image_phash=ph,
+        latitude=21.1000,
+        longitude=74.7749,
+        category="Mixed Municipal Waste",
+    )
+    assert res.match_type == "exact_sha256"
+    assert res.action == "review"
+    assert res.matched_complaint.id == existing.id
+
+
+def test_exact_sha256_missing_location_flagged_for_review(db, citizen):
+    sha, ph = compute_image_hashes(_make_test_image_bytes(pattern="A"))
+    existing = Complaint(
+        tracking_number=f"DHL-2026-W12-NL{uuid.uuid4().hex[:5].upper()}",
+        whatsapp_citizen_id=citizen.id,
+        ward="Ward 12",
+        location_address="Unknown",
+        latitude=None,
+        longitude=None,
+        waste_type="Mixed Municipal Waste",
+        description="No coords",
+        image_url="r2:complaints/noloc.jpg",
+        image_sha256=sha,
+        image_phash=ph,
+        status="Pending",
+    )
+    db.add(existing)
+    db.commit()
+    res = find_duplicate_complaint(
+        db,
+        image_sha256=sha,
+        image_phash=ph,
+        latitude=None,
+        longitude=None,
+        location_address="",
+        category="Mixed Municipal Waste",
+    )
+    assert res.match_type == "exact_sha256"
+    assert res.action == "review"
+    assert res.matched_complaint.id == existing.id
+
+
+@pytest.mark.parametrize("terminal_status", ["Completed", "Resolved", "Closed", "Rejected"])
+def test_terminal_complaints_excluded_and_allow_new_driver_task(db, citizen, sent_messages, terminal_status):
+    sha, ph = compute_image_hashes(_make_test_image_bytes(pattern="A"))
+    terminal = Complaint(
+        tracking_number=f"DHL-2026-W12-TRM{uuid.uuid4().hex[:5].upper()}",
+        whatsapp_citizen_id=citizen.id,
+        ward="Ward 12",
+        location_address="Terminal St, Dhule",
+        latitude=20.9042,
+        longitude=74.7749,
+        waste_type="Mixed Municipal Waste",
+        description="Terminal",
+        image_url="r2:complaints/terminal.jpg",
+        image_sha256=sha,
+        image_phash=ph,
+        status=terminal_status,
+    )
+    db.add(terminal)
+    db.commit()
+
+    r = _submit_waste_with_hashes(db, citizen, sha256=sha, phash=ph, lat=20.9042, lng=74.7749, image_url="r2:complaints/after_terminal.jpg")
+    assert r["status"] == "complaint_created"
+    c_new = db.query(Complaint).filter(Complaint.tracking_number == r["ticket"]).one()
+    assert c_new.duplicate_of_complaint_id is None
+    assert db.query(DriverTask).filter(DriverTask.complaint_id == c_new.id).count() == 1
+
+
+def test_advisory_locks_postgresql_dialect_sorted_and_sqlite_noop(db):
+    result = acquire_duplicate_advisory_locks(db, image_sha256="abc123", image_phash="def456")
+    if engine.dialect.name == "postgresql":
+        assert result is True
+    else:
+        assert result is False
+    k1 = _advisory_lock_key("ecopulse:dup_img:sha256:abc")
+    k2 = _advisory_lock_key("ecopulse:dup_img:sha256:abc")
+    assert k1 == k2
+    assert isinstance(k1, int)
+
+
+def test_tracking_number_collision_retries_and_reruns_duplicate_lookup(db, citizen, sent_messages, monkeypatch):
+    sha, ph = compute_image_hashes(_make_test_image_bytes(pattern="A"))
+    r1 = _submit_waste_with_hashes(db, citizen, sha256=sha, phash=ph, lat=20.9042, lng=74.7749, image_url="r2:complaints/retry_base.jpg")
+    assert r1["status"] == "complaint_created"
+    canonical = db.query(Complaint).filter(Complaint.tracking_number == r1["ticket"]).one()
+
+    tickets = iter([f"DHL-OK-{uuid.uuid4().hex[:6].upper()}"])
+    call_count = {"n": 0}
+
+    def _flaky(ward):
+        call_count["n"] += 1
+        if call_count["n"] <= 2:
+            return "COLLIDE-TICKET"
+        return next(tickets)
+
+    blocker = Complaint(
+        tracking_number="COLLIDE-TICKET",
+        whatsapp_citizen_id=citizen.id,
+        ward="Ward 12",
+        location_address="Blocker",
+        latitude=20.0,
+        longitude=74.0,
+        waste_type="Mixed Municipal Waste",
+        description="blocker",
+        status="Pending",
+    )
+    db.add(blocker)
+    db.commit()
+
+    monkeypatch.setattr(whatsapp_service_mod, "_generate_whatsapp_tracking_id", _flaky)
+    r2 = _submit_waste_with_hashes(db, citizen, sha256=sha, phash=ph, lat=20.9042, lng=74.7749, image_url="r2:complaints/retry_dup.jpg")
+    assert r2["status"] == "complaint_created"
+    c2 = db.query(Complaint).filter(Complaint.tracking_number == r2["ticket"]).one()
+    assert c2.duplicate_of_complaint_id == canonical.id
+    assert c2.duplicate_match_type == "exact_sha256"
+    assert db.query(DriverTask).filter(DriverTask.complaint_id == c2.id).count() == 0
+
+
+def test_oversized_image_dimensions_rejected_safely_for_phash(monkeypatch):
+    small_bytes = _make_test_image_bytes(pattern="A", size=(32, 32))
+    side = int(MAX_PHASH_IMAGE_PIXELS ** 0.5) + 100
+
+    class _FakeOversizedImage:
+        size = (side, side)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def convert(self, mode):
+            raise AssertionError("convert() must not be called for oversized images")
+
+    monkeypatch.setattr(Image, "open", lambda *args, **kwargs: _FakeOversizedImage())
+    assert compute_phash(small_bytes) is None
+
+
+def test_decompression_bomb_warning_rejected_safely_for_phash(monkeypatch):
+    small_bytes = _make_test_image_bytes(pattern="A", size=(32, 32))
+
+    def _warn_bomb(*args, **kwargs):
+        import warnings as _warnings
+        _warnings.warn("Image size exceeds limit", Image.DecompressionBombWarning)
+        raise AssertionError("Should have been converted to error")
+
+    monkeypatch.setattr(Image, "open", _warn_bomb)
+    assert compute_phash(small_bytes) is None
+
+
+def test_concurrent_phash_checks_collapse_onto_single_canonical(db, citizen, sent_messages):
+    orig = _make_test_image_bytes(pattern="A", size=(256, 256), quality=95)
+    resized = _make_test_image_bytes(pattern="A", size=(128, 128), quality=55)
+    sha1, ph1 = compute_image_hashes(orig)
+    sha2, ph2 = compute_image_hashes(resized)
+
+    r1 = _submit_waste_with_hashes(
+        db, citizen, sha256=sha1, phash=ph1, lat=20.9042, lng=74.7749,
+        image_url="r2:complaints/conc_phash_0.jpg",
+    )
+    canonical = db.query(Complaint).filter(Complaint.tracking_number == r1["ticket"]).one()
+
+    def _check_once(_idx):
+        local_db = SessionLocal()
+        try:
+            return find_duplicate_complaint(
+                local_db,
+                image_sha256=sha2,
+                image_phash=ph2,
+                latitude=20.9043,
+                longitude=74.7750,
+                category="Mixed Municipal Waste",
+            )
+        finally:
+            local_db.close()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(_check_once, range(4)))
+
+    assert all(
+        r.action == "link" and r.match_type == "probable_phash" and r.matched_complaint.id == canonical.id
+        for r in results
+    )
+    assert db.query(DriverTask).filter(DriverTask.complaint_id == canonical.id).count() == 1
+
+
+@pytest.mark.skip(reason="Interactive general-complaint ImageGuard path intentionally not ported to current main")
+def test_general_complaint_links_duplicate_without_driver_task():
+    pass

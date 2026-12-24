@@ -24,6 +24,7 @@ from server.services.media_storage import (
     normalize_presigned_r2_url,
 )
 from server.services.complaint_service import _is_tracking_number_collision
+from server.services.duplicate_image_service import compute_image_hashes, find_duplicate_complaint
 
 logger = logging.getLogger(__name__)
 
@@ -1033,8 +1034,8 @@ class WhatsAppService:
             # Step 3: Server-side validation of media content & magic numbers
             detected_mime, ext = validate_image_content(content, declared_mime_type=declared_mime)
 
-            # Step 4: Calculate SHA-256 integrity hash
-            calc_sha256 = hashlib.sha256(content).hexdigest()
+            # Step 4: Calculate SHA-256 + perceptual hash for integrity and ImageGuard
+            calc_sha256, calc_phash = compute_image_hashes(content)
 
             # Step 5: Persist via storage abstraction
             storage = get_media_storage()
@@ -1051,6 +1052,7 @@ class WhatsAppService:
                 "storage_ref": storage_ref,
                 "mime_type": detected_mime,
                 "sha256": calc_sha256,
+                "phash": calc_phash,
                 "file_size": len(content),
                 "media_id": media_id
             }
@@ -1643,6 +1645,7 @@ class WhatsAppService:
                     "media_id": media_id,
                     "mime_type": media_res.get("mime_type"),
                     "sha256": media_res.get("sha256"),
+                    "phash": media_res.get("phash"),
                     "file_size": media_res.get("file_size"),
                     "waste_type": "Mixed Municipal Waste"
                 })
@@ -1810,9 +1813,47 @@ class WhatsAppService:
             ticket_num = None
             _state_before = citizen.conversation_state
             _pending_before = citizen.pending_complaint_data
+            _base_driver_display = driver_display
+            img_sha256 = pending.get("sha256")
+            img_phash = pending.get("phash")
             for _attempt in range(_WA_MAX_RETRIES):
                 ticket_num = _generate_whatsapp_tracking_id(complaint_ward or "0")
+                driver_display = _base_driver_display
                 try:
+                    # Reacquire advisory lock and rerun lookup inside each transaction attempt
+                    # so rollback/retry never reuses stale or expired ORM objects.
+                    dup_result = find_duplicate_complaint(
+                        db,
+                        image_sha256=img_sha256,
+                        image_phash=img_phash,
+                        latitude=lat_val,
+                        longitude=lng_val,
+                        location_address=location_address,
+                        category=waste_type,
+                    )
+                    is_linked_duplicate = (
+                        dup_result.action == "link" and dup_result.matched_complaint is not None
+                    )
+                    dup_of_id = dup_result.matched_complaint.id if is_linked_duplicate else None
+                    dup_match_type = dup_result.match_type
+                    dup_review_status = (
+                        "linked_duplicate"
+                        if is_linked_duplicate
+                        else ("needs_review" if dup_result.action == "review" else None)
+                    )
+                    effective_driver_id = (
+                        dup_result.matched_complaint.assigned_driver_id
+                        if is_linked_duplicate
+                        else assigned_driver_id
+                    )
+                    effective_driver_name = (
+                        dup_result.matched_complaint.assigned_driver_name
+                        if is_linked_duplicate
+                        else assigned_driver_name
+                    )
+                    if is_linked_duplicate and effective_driver_name:
+                        driver_display = effective_driver_name
+
                     household_tag = f" {citizen.household_id}" if citizen.household_id else ""
                     description = f"Reported via WhatsApp by linked citizen{household_tag} (EcoPulse AI)."
                     image_url_length = Complaint.__table__.c.image_url.type.length
@@ -1835,17 +1876,23 @@ class WhatsAppService:
                         waste_type=waste_type,
                         description=description,
                         image_url=stable_image_reference,
+                        image_sha256=img_sha256,
+                        image_phash=img_phash,
+                        duplicate_of_complaint_id=dup_of_id,
+                        duplicate_match_type=dup_match_type,
+                        duplicate_review_status=dup_review_status,
                         ai_status="Pending Review",
                         status="Pending",
-                        assigned_driver_id=assigned_driver_id,
-                        assigned_driver_name=assigned_driver_name
+                        assigned_driver_id=effective_driver_id,
+                        assigned_driver_name=effective_driver_name
                     )
                     db.add(new_complaint)
                     db.flush()
 
-                    if assigned_driver_id:
+                    # Suppress DriverTask only for confirmed auto-linked duplicates.
+                    if not is_linked_duplicate and effective_driver_id:
                         db.add(DriverTask(
-                            driver_id=assigned_driver_id,
+                            driver_id=effective_driver_id,
                             complaint_id=new_complaint.id,
                             location_name=new_complaint.location_address,
                             status="Pending",
