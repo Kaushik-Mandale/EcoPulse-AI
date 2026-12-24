@@ -307,6 +307,38 @@ SENTINELS = {
             {"table": "event_reports", "columns": ("whatsapp_citizen_id",), "name": "ix_event_reports_whatsapp_citizen_id"},
         ),
     },
+    "013": {
+        "tables": ("complaints",),
+        "columns": {
+            "complaints": {
+                "image_sha256": {"type": ("VARCHAR",), "length": 64, "nullable": True},
+                "image_phash": {"type": ("VARCHAR",), "length": 32, "nullable": True},
+                "duplicate_of_complaint_id": {
+                    "type": ("INTEGER", "INT", "BIGINT"), "nullable": True,
+                },
+                "duplicate_match_type": {"type": ("VARCHAR",), "length": 20, "nullable": True},
+                "duplicate_review_status": {"type": ("VARCHAR",), "length": 20, "nullable": True},
+            },
+        },
+        "foreign_keys": (
+            {
+                "table": "complaints",
+                "columns": ("duplicate_of_complaint_id",),
+                "referred_table": "complaints",
+                "referred_columns": ("id",),
+                "ondelete": "SET NULL",
+            },
+        ),
+        "indexes": (
+            {"table": "complaints", "columns": ("image_sha256",), "name": "ix_complaints_image_sha256"},
+            {"table": "complaints", "columns": ("image_phash",), "name": "ix_complaints_image_phash"},
+            {
+                "table": "complaints",
+                "columns": ("duplicate_of_complaint_id",),
+                "name": "ix_complaints_duplicate_of_complaint_id",
+            },
+        ),
+    },
     "005": {
         "tables": ("mobile_otp_tokens",),
         "primary_keys": ({"table": "mobile_otp_tokens", "columns": ("id",)},),
@@ -755,6 +787,7 @@ def _execute_script(engine, migration: Migration, *, record_inline: bool = False
                 "010": _apply_sqlite_010,
                 "011": _apply_sqlite_011,
                 "012": _apply_sqlite_012,
+                "013": _apply_sqlite_013,
             }
             handler = sqlite_handlers.get(migration.version)
             if handler is None:
@@ -925,6 +958,37 @@ def _apply_sqlite_012(cursor) -> None:
     for index in table.indexes:
         if index.name not in existing_indexes:
             cursor.execute(str(CreateIndex(index).compile(dialect=sqlite.dialect())))
+
+
+def _apply_sqlite_013(cursor) -> None:
+    """Apply migration 013's nullable ImageGuard fields to SQLite safely."""
+    if not cursor.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'complaints'"
+    ).fetchone():
+        raise PrerequisiteError("Migration 013 requires the complaints table.")
+
+    _sqlite_add_column(cursor, "complaints", "image_sha256", "VARCHAR(64)")
+    _sqlite_add_column(cursor, "complaints", "image_phash", "VARCHAR(32)")
+    _sqlite_add_column(
+        cursor,
+        "complaints",
+        "duplicate_of_complaint_id",
+        "INTEGER REFERENCES complaints(id) ON DELETE SET NULL",
+    )
+    _sqlite_add_column(cursor, "complaints", "duplicate_match_type", "VARCHAR(20)")
+    _sqlite_add_column(cursor, "complaints", "duplicate_review_status", "VARCHAR(20)")
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS ix_complaints_image_sha256 "
+        "ON complaints(image_sha256)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS ix_complaints_image_phash "
+        "ON complaints(image_phash)"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS ix_complaints_duplicate_of_complaint_id "
+        "ON complaints(duplicate_of_complaint_id)"
+    )
 
 
 def _record(engine, migration: Migration, method: str) -> None:

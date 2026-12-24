@@ -107,7 +107,7 @@ def schema_mutation_allowed(env: Optional[str]) -> bool:
     return normalize_environment(env) in MUTATION_ALLOWED_ENVIRONMENTS
 
 
-def verify_migration_contracts(engine, versions=("005", "006", "007", "008", "009", "010", "011", "012")) -> bool:
+def verify_migration_contracts(engine, versions=("005", "006", "007", "008", "009", "010", "011", "012", "013")) -> bool:
     """Raise on an incomplete contract or inspection failure; never fail open."""
     try:
         from server.database.migrations_runner import _missing_objects

@@ -21,6 +21,7 @@ from server.database.migrations_runner import (
     plan,
     reconcile,
     status,
+    _execute_script,
     _normalize_predicate,
 )
 from server.scripts import migrate
@@ -86,9 +87,46 @@ def test_repository_migrations_are_discovered_in_order():
     migrations = discover_migrations()
 
     assert [m.version for m in migrations] == [
-        "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012"
+        "001", "002", "003", "004", "005", "006", "007", "008", "009",
+        "010", "011", "012", "013",
     ]
     assert all(m.checksum for m in migrations)
+
+
+def test_sqlite_013_adds_imageguard_columns_and_indexes_idempotently(engine):
+    with engine.begin() as connection:
+        connection.execute(text("CREATE TABLE complaints (id INTEGER PRIMARY KEY)"))
+        connection.execute(text("INSERT INTO complaints (id) VALUES (1)"))
+
+    migration = next(m for m in discover_migrations() if m.version == "013")
+    assert _execute_script(engine, migration) is False
+    assert _execute_script(engine, migration) is False
+
+    inspector = inspect(engine)
+    columns = {column["name"] for column in inspector.get_columns("complaints")}
+    assert {
+        "image_sha256",
+        "image_phash",
+        "duplicate_of_complaint_id",
+        "duplicate_match_type",
+        "duplicate_review_status",
+    } <= columns
+    indexes = {index["name"] for index in inspector.get_indexes("complaints")}
+    assert {
+        "ix_complaints_image_sha256",
+        "ix_complaints_image_phash",
+        "ix_complaints_duplicate_of_complaint_id",
+    } <= indexes
+    with engine.connect() as connection:
+        foreign_keys = connection.execute(text("PRAGMA foreign_key_list(complaints)")).fetchall()
+    assert any(
+        fk[2] == "complaints"
+        and fk[3] == "duplicate_of_complaint_id"
+        and str(fk[6]).upper() == "SET NULL"
+        for fk in foreign_keys
+    )
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT id FROM complaints")).scalar_one() == 1
 
 
 def test_apply_requires_adoption_for_existing_schema(engine, migrations_dir):
@@ -175,7 +213,7 @@ def test_adopt_records_existing_schema_without_ddl(engine):
 
     state = status(engine)
     assert state["baseline"] is True
-    assert state["pending"] == []
+    assert state["pending"] == ["013_complaint_duplicate_image_detection"]
 
 
 def test_adopt_verification_detects_missing_sentinel_objects(engine):
@@ -378,7 +416,8 @@ def test_diagnose_reports_present_but_unrecorded_objects(engine):
     assert [(issue.code, issue.version) for issue in issues] == [
         ("present_but_unrecorded", "007"), ("present_but_unrecorded", "008"),
         ("present_but_unrecorded", "009"), ("present_but_unrecorded", "010"),
-        ("present_but_unrecorded", "011"), ("present_but_unrecorded", "012")
+        ("present_but_unrecorded", "011"), ("present_but_unrecorded", "012"),
+        ("present_but_unrecorded", "013")
     ]
 
 
@@ -478,7 +517,7 @@ def test_cli_check_passes_on_a_clean_adopted_schema(engine):
     Base.metadata.create_all(bind=engine)
     url = str(engine.url)
 
-    assert migrate.main(["adopt", "--through", "012", "--yes", "--authorize-disposable-target",
+    assert migrate.main(["adopt", "--through", "013", "--yes", "--authorize-disposable-target",
                          "DISPOSABLE", "--url", url]) == 0
     assert migrate.main(["check", "--url", url]) == 0
 
