@@ -479,7 +479,7 @@ def test_runner_applies_real_migrations_on_postgresql(pg_engine):
     assert recorded == ["000"]
 
     applied = apply_pending(pg_engine, migrations)
-    assert applied == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012"]
+    assert applied == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"]
 
     state = status(pg_engine, migrations)
     assert state["baseline"] is True
@@ -489,14 +489,14 @@ def test_runner_applies_real_migrations_on_postgresql(pg_engine):
         rows = connection.execute(
             text(f"SELECT version, method FROM {HISTORY_TABLE} ORDER BY version")
         ).fetchall()
-    assert [row[0] for row in rows] == ["000", "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012"]
+    assert [row[0] for row in rows] == ["000", "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"]
     assert {row[1] for row in rows[1:]} == {"applied"}
 
 
 def test_runner_rerun_is_a_noop_on_postgresql(pg_engine):
     migrations = discover_migrations()
     _reset_with_baseline(pg_engine)
-    assert apply_pending(pg_engine, migrations) == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012"]
+    assert apply_pending(pg_engine, migrations) == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"]
 
     assert apply_pending(pg_engine, migrations) == []
     assert status(pg_engine, migrations)["pending"] == []
@@ -624,7 +624,7 @@ def test_lock_releases_after_successful_run(pg_engine):
 
     applied = apply_pending(pg_engine, discover_migrations())
 
-    assert applied == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012"]
+    assert applied == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"]
     assert _probe_lock() is True
     assert _advisory_lock_count(pg_engine) == 0
 
@@ -672,7 +672,7 @@ def test_lock_does_not_leak_into_pooled_connections(pg_engine):
             assert _advisory_lock_count(pg_engine) == 1
         assert _advisory_lock_count(pg_engine) == 0
 
-    assert apply_pending(pg_engine, migrations) == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012"]
+    assert apply_pending(pg_engine, migrations) == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"]
     assert _probe_lock() is True
     assert _advisory_lock_count(pg_engine) == 0
 
@@ -857,7 +857,7 @@ def test_postgres_fresh_orm_schema_matches_migration_sentinels(pg_engine):
     _reset_to_current_models(pg_engine)
 
     migrations = discover_migrations()
-    for version in ("001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012"):
+    for version in ("001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"):
         assert _missing_objects(pg_engine, version) == []
 
     # The supported fresh setup is ORM create_all; verify the migration runner
@@ -865,7 +865,9 @@ def test_postgres_fresh_orm_schema_matches_migration_sentinels(pg_engine):
     assert adopt_existing(pg_engine, migrations, through_version="012") == [
         "000", "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012",
     ]
-    assert status(pg_engine, migrations)["pending"] == []
+    assert status(pg_engine, migrations)["pending"] == [
+        "013_complaint_duplicate_image_detection"
+    ]
 
 
 def test_postgres_adopts_legacy_schema_with_migration_partial_indexes(pg_engine):
@@ -963,7 +965,8 @@ def test_postgres_index_in_an_unrelated_schema_cannot_satisfy_adoption(pg_engine
 def test_postgres_011_012_apply_and_safe_empty_rollback(pg_engine):
     """Applying 001-012, rolling back empty 012 and 011, then re-applying succeeds."""
     _reset_with_baseline(pg_engine)
-    applied = apply_pending(pg_engine, discover_migrations())
+    migrations = [m for m in discover_migrations() if m.version <= "012"]
+    applied = apply_pending(pg_engine, migrations)
     assert applied == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012"]
 
     tables_before = set(inspect(pg_engine).get_table_names())
@@ -1003,6 +1006,7 @@ def test_postgres_012_rollback_refused_when_reports_exist(pg_engine):
     """Rollback of 012 aborts transaction and preserves all data if reports exist."""
     _reset_with_baseline(pg_engine)
     apply_pending(pg_engine, discover_migrations())
+    _run_migration_file(pg_engine, "013_complaint_duplicate_image_detection_down.sql")
 
     with pg_engine.begin() as connection:
         user_id = connection.execute(text(
@@ -1044,7 +1048,8 @@ def test_postgres_011_rollback_preserves_legacy_ward_data(pg_engine):
             "VALUES ('Ward Staff Member', 'driver', :wid, NULL) RETURNING id"
         ), {"wid": ward_id}).scalar_one()
 
-    # Roll back 012 (empty) then 011
+    # Roll back 013, then 012 (empty), then 011.
+    _run_migration_file(pg_engine, "013_complaint_duplicate_image_detection_down.sql")
     _run_migration_file(pg_engine, "012_whatsapp_event_reports_down.sql")
     _run_migration_file(pg_engine, "011_centralized_ward_registry_down.sql")
 
