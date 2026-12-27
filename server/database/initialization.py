@@ -107,7 +107,10 @@ def schema_mutation_allowed(env: Optional[str]) -> bool:
     return normalize_environment(env) in MUTATION_ALLOWED_ENVIRONMENTS
 
 
-def verify_migration_contracts(engine, versions=("005", "006", "007", "008", "009", "010", "011", "012", "013")) -> bool:
+def verify_migration_contracts(
+    engine,
+    versions=("001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"),
+) -> bool:
     """Raise on an incomplete contract or inspection failure; never fail open."""
     try:
         from server.database.migrations_runner import _missing_objects
@@ -121,6 +124,75 @@ def verify_migration_contracts(engine, versions=("005", "006", "007", "008", "00
     if issues:
         raise SchemaValidationError(f"Database schema is incompatible with migration contracts: {issues}.")
     return True
+
+
+def verify_migration_history(engine, *, strict_missing_table: Optional[bool] = None) -> list[str]:
+    """Read-only verification of schema_migrations state, checksums, and applying markers.
+
+    Always fails closed when schema_migrations exists and contains:
+    - incomplete 'applying' markers, or
+    - checksum mismatches against repository migration files.
+
+    When schema_migrations does not exist, logs a warning by default so
+    deployments can reconcile legacy history first, or raises when
+    strict_missing_table=True (or ECOPULSE_STRICT_MIGRATION_HISTORY=true).
+    """
+    import os
+
+    if strict_missing_table is None:
+        strict_missing_table = os.getenv("ECOPULSE_STRICT_MIGRATION_HISTORY", "").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
+    warnings: list[str] = []
+    try:
+        from server.database.migrations_runner import (
+            APPLYING_METHOD,
+            discover_migrations,
+            history_rows,
+            history_table_exists,
+        )
+
+        if not history_table_exists(engine):
+            message = "schema_migrations table is missing; reconcile migration history before strict enforcement."
+            if strict_missing_table:
+                raise SchemaValidationError(message)
+            logger.warning("[SCHEMA] %s", message)
+            return [message]
+
+        rows = history_rows(engine)
+        incomplete = sorted(
+            version for version, row in rows.items() if row["method"] == APPLYING_METHOD
+        )
+        if incomplete:
+            raise SchemaValidationError(
+                f"Incomplete migration state detected in schema_migrations for version(s): {incomplete}."
+            )
+
+        known = {migration.version: migration for migration in discover_migrations()}
+        mismatches: list[str] = []
+        for version, row in sorted(rows.items()):
+            migration = known.get(version)
+            if migration and row["checksum"] != migration.checksum:
+                mismatches.append(version)
+        if mismatches:
+            raise SchemaValidationError(
+                f"Migration checksum mismatch detected for version(s): {mismatches}."
+            )
+
+        missing_versions = sorted(v for v in known if v not in rows)
+        if missing_versions:
+            message = f"Migration history is missing version(s): {missing_versions}."
+            if strict_missing_table:
+                raise SchemaValidationError(message)
+            logger.warning("[SCHEMA] %s", message)
+            warnings.append(message)
+    except SchemaValidationError:
+        raise
+    except Exception as exc:
+        raise SchemaValidationError(
+            f"Migration history inspection failed closed ({type(exc).__name__})."
+        ) from exc
+    return warnings
 
 
 def _create_base_schema(engine, env: Optional[str] = None) -> None:
@@ -211,6 +283,7 @@ def verify_required_schema(engine) -> None:
 
     try:
         verify_migration_contracts(engine)
+        verify_migration_history(engine)
     except SchemaValidationError as exc:
         contract_error = str(exc)
     else:

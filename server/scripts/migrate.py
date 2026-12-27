@@ -94,7 +94,12 @@ def build_parser() -> argparse.ArgumentParser:
     adopt.add_argument(
         "--no-verify",
         action="store_true",
-        help="Skip sentinel verification (only after manual review).",
+        help="Skip sentinel verification (only after manual review with --manual-review-reason).",
+    )
+    adopt.add_argument(
+        "--manual-review-reason",
+        default=None,
+        help="Ticket or review reference required when using --no-verify.",
     )
     adopt.add_argument("--yes", action="store_true", help="Confirm adoption.")
 
@@ -220,6 +225,17 @@ def main(argv=None) -> int:
                     "Adoption records an existing schema without DDL. Re-run with --yes to confirm."
                 )
                 return 2
+            if args.no_verify:
+                reason = (args.manual_review_reason or "").strip()
+                if not reason:
+                    logger.error(
+                        "--no-verify requires --manual-review-reason <ticket-or-review-ref>."
+                    )
+                    return 2
+                logger.warning(
+                    "Adopting without automated verification (manual review ref: %s).",
+                    reason,
+                )
             recorded = adopt_existing(
                 engine,
                 migrations,
