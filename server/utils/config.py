@@ -218,6 +218,30 @@ class Config:
         except (ValueError, TypeError):
             self.GEMINI_TIMEOUT_SECONDS = 4.0
 
+        # External Waste Image Classifier (Stage B — separate from ImageGuard Stage A)
+        self.WASTE_CLASSIFIER_ENABLED: bool = (
+            os.getenv("WASTE_CLASSIFIER_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+        )
+        self.WASTE_CLASSIFIER_URL: str = (os.getenv("WASTE_CLASSIFIER_URL", "") or "").strip().rstrip("/")
+        try:
+            self.WASTE_CLASSIFIER_TIMEOUT_SECONDS: float = float(
+                os.getenv("WASTE_CLASSIFIER_TIMEOUT_SECONDS", "15.0")
+            )
+        except (ValueError, TypeError):
+            self.WASTE_CLASSIFIER_TIMEOUT_SECONDS = 15.0
+        try:
+            self.WASTE_CLASSIFIER_MAX_IMAGE_BYTES: int = int(
+                os.getenv("WASTE_CLASSIFIER_MAX_IMAGE_BYTES", str(10 * 1024 * 1024))
+            )
+        except (ValueError, TypeError):
+            self.WASTE_CLASSIFIER_MAX_IMAGE_BYTES = 10 * 1024 * 1024
+        try:
+            self.WASTE_CLASSIFIER_MIN_CONFIDENCE: float = float(
+                os.getenv("WASTE_CLASSIFIER_MIN_CONFIDENCE", "0.60")
+            )
+        except (ValueError, TypeError):
+            self.WASTE_CLASSIFIER_MIN_CONFIDENCE = 0.60
+
     @property
     def CORS_ORIGINS(self) -> list[str]:
         raw = os.getenv("CORS_ORIGINS", os.getenv("BACKEND_CORS_ORIGINS", "")).strip()
