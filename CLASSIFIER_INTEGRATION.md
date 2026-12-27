@@ -1,7 +1,7 @@
 # EcoPulse-AI — Waste Classifier Integration (`Stage A` + `Stage B`)
 
-**Date:** 2026-12-27  
-**External Classifier Repository:** https://github.com/chaudharihitesh677-gif/ecopulse-waste-classifier  
+**Date:** 2026-12-27
+**External Classifier Repository:** https://github.com/chaudharihitesh677-gif/ecopulse-waste-classifier
 **Main Repository Branch:** `recovery/imageguard-from-reviewed-commit`
 
 ---
