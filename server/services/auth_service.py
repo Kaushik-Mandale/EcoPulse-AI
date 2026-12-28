@@ -1050,12 +1050,10 @@ class AuthService:
                 detail={"code": "PASSWORD_CHANGE_REQUIRED", "message": "Change the initial password before continuing."},
             )
 
-        if user.role in {"admin", "collector"}:
-            if not user.mfa_enabled or not user.mfa_secret_enc:
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="MFA enrollment is required before administrator sign-in. Use the authorized enrollment flow."
-                )
+        # MFA is optional: never reject admin/collector password login solely because
+        # MFA is not enrolled. If an enrolled account supplies an MFA code, verify it
+        # and update replay protection; existing MFA records and endpoints stay intact.
+        if user.role in {"admin", "collector"} and user.mfa_enabled and user.mfa_secret_enc and (payload.mfa_code or "").strip():
             try:
                 secret = decrypt_mfa_secret(user.mfa_secret_enc)
             except RuntimeError as exc:

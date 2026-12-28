@@ -1,84 +1,23 @@
 import React, { useState } from 'react';
 import { motion } from 'framer-motion';
-import { User, Lock, Eye, EyeOff, ChevronRight, Headphones, CheckCircle2, ShieldAlert, Key } from 'lucide-react';
+import { User, Lock, Eye, EyeOff, ChevronRight, Headphones, CheckCircle2, ShieldAlert } from 'lucide-react';
 import { loginUser } from '../../services/authService';
 import api from '../../services/api';
 import { isStrongOnboardingPassword, ONBOARDING_PASSWORD_REQUIREMENTS } from '../../utils/passwordStrength';
-import { createMfaQrDataUrl } from '../../utils/mfaQr';
 
 const CollectorPortalLogin = ({ onSuccess, onOpenForgotPassword, defaultRole = 'admin', restrictRole = false, portalTitle = 'Admin Portal' }) => {
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [requestedRole, setRequestedRole] = useState(defaultRole);
   const [showPassword, setShowPassword] = useState(false);
-  const [mfaCode, setMfaCode] = useState('');
   const [rotationRequired, setRotationRequired] = useState(false);
   const [passwordRotated, setPasswordRotated] = useState(false);
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
-  const [mfaSetupSecret, setMfaSetupSecret] = useState('');
-  const [mfaSetupQr, setMfaSetupQr] = useState('');
-  const [mfaSetupBusy, setMfaSetupBusy] = useState(false);
   const [rememberMe, setRememberMe] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [authSuccess, setAuthSuccess] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-
-  const startMfaEnrollment = async () => {
-    if (!identifier.trim() || !password) {
-      setErrorMsg('Enter your Employee ID or Super Admin Login ID and password to enroll MFA.');
-      return;
-    }
-    setMfaSetupBusy(true);
-    setErrorMsg('');
-    try {
-      const { data } = await api.post('/auth/mfa/enrollment/start', {
-        employee_id: identifier.trim(), password
-      });
-      setMfaSetupSecret(data.secret);
-      try {
-        setMfaSetupQr(await createMfaQrDataUrl(data.otpauth_uri));
-      } catch {
-        setErrorMsg('QR display failed. Use the manual authenticator key below to continue.');
-      }
-    } catch (error) {
-      const detail = error.response?.data?.detail;
-      if (detail?.code === 'PASSWORD_CHANGE_REQUIRED') {
-        setRotationRequired(true);
-        setMfaCode('');
-        setErrorMsg(detail.message || 'Change the initial password before setting up an authenticator.');
-      } else if (detail?.code === 'TEMPORARY_CREDENTIAL_EXPIRED') {
-        setErrorMsg(detail.message || 'This temporary password has expired. Contact your Super Admin for a reset.');
-      } else {
-        setErrorMsg(typeof detail === 'string' ? detail : detail?.message || 'MFA enrollment could not be started.');
-      }
-    } finally {
-      setMfaSetupBusy(false);
-    }
-  };
-
-  const confirmMfaEnrollment = async () => {
-    setMfaSetupBusy(true);
-    setErrorMsg('');
-    try {
-      await api.post('/auth/mfa/enrollment/confirm', {
-        employee_id: identifier.trim(), password, code: mfaCode
-      });
-      setMfaSetupSecret('');
-      setMfaSetupQr('');
-      setMfaCode('');
-      setErrorMsg('Authenticator setup complete. Sign in with a new code.');
-    } catch (error) {
-      if (error.response?.status === 410) {
-        setMfaSetupSecret('');
-        setMfaSetupQr('');
-        setMfaCode('');
-      }
-      setErrorMsg(error.response?.data?.detail || 'Authenticator code could not be verified.');
-    } finally {
-      setMfaSetupBusy(false);
-    }
-  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -94,7 +33,7 @@ const CollectorPortalLogin = ({ onSuccess, onOpenForgotPassword, defaultRole = '
 
     try {
       const result = await loginUser({
-        email: identifier.trim(), password, role: effectiveRole, mfa_code: mfaCode, rememberMe
+        email: identifier.trim(), password, role: effectiveRole, rememberMe
       });
       if (!result?.user?.role) throw new Error('The authenticated account role could not be verified. Please sign in again.');
       setAuthSuccess(true);
@@ -106,7 +45,6 @@ const CollectorPortalLogin = ({ onSuccess, onOpenForgotPassword, defaultRole = '
     } catch (err) {
       if (err.code === 'PASSWORD_CHANGE_REQUIRED') {
         setRotationRequired(true);
-        setMfaCode('');
         setErrorMsg('Change the initial password before continuing.');
         return;
       }
@@ -127,7 +65,7 @@ const CollectorPortalLogin = ({ onSuccess, onOpenForgotPassword, defaultRole = '
       setErrorMsg('Choose a strong password that meets the requirements and confirm it.');
       return;
     }
-    setMfaSetupBusy(true);
+    setIsSubmitting(true);
     try {
       await api.post('/auth/initial-password/change', {
         login_id: identifier.trim(), current_password: password, new_password: newPassword
@@ -137,11 +75,11 @@ const CollectorPortalLogin = ({ onSuccess, onOpenForgotPassword, defaultRole = '
       setConfirmNewPassword('');
       setRotationRequired(false);
       setPasswordRotated(true);
-      setErrorMsg('Initial password changed. Set up your authenticator before signing in.');
+      setErrorMsg('Initial password changed. Sign in with your new password.');
     } catch (error) {
       setErrorMsg(error.response?.data?.detail || 'Initial password change could not be completed.');
     } finally {
-      setMfaSetupBusy(false);
+      setIsSubmitting(false);
     }
   };
 
@@ -175,7 +113,7 @@ const CollectorPortalLogin = ({ onSuccess, onOpenForgotPassword, defaultRole = '
             {portalTitle}
           </h3>
           <p className="text-[11px] sm:text-xs font-semibold text-slate-600 mt-0.5">
-            Municipal employee access requires an authorized account and MFA.
+            Municipal employee access requires an authorized account.
           </p>
         </div>
 
@@ -237,37 +175,17 @@ const CollectorPortalLogin = ({ onSuccess, onOpenForgotPassword, defaultRole = '
               </button>
             </div>
           </div>
-          {!rotationRequired && <div>
-            {passwordRotated && <p className="mb-2 text-xs font-semibold text-orange-900">Step 2 of 2 · Complete authenticator enrollment, then sign in with a current code.</p>}
-            <label className="block text-[11px] sm:text-xs font-bold text-slate-700 mb-1">Authenticator code</label>
-            <input
-              type="text" inputMode="numeric" pattern="[0-9]{6}" maxLength={6}
-              value={mfaCode} onChange={(e) => setMfaCode(e.target.value.replace(/\D/g, ''))}
-              placeholder="6-digit authenticator code" autoComplete="one-time-code"
-              className="w-full border border-slate-300 rounded-xl bg-slate-50/80 px-3 py-2 sm:py-2.5 text-xs font-semibold outline-none focus:bg-white focus:border-[#ea580c] focus:ring-2 focus:ring-orange-100"
-            />
-            <p className="mt-1 text-[10px] text-slate-500">Municipal employee accounts are provisioned by authorized administrators.</p>
-            {!mfaSetupSecret ? (
-              <button type="button" onClick={startMfaEnrollment} disabled={mfaSetupBusy}
-                className="mt-2 text-[11px] font-bold text-[#ea580c] hover:underline disabled:opacity-50">
-                {mfaSetupBusy ? 'Starting…' : 'Set up authenticator'}
-              </button>
-            ) : (
-              <div className="mt-2 space-y-2 rounded-lg border border-orange-200 bg-orange-50 p-3">
-                <p className="text-[11px] text-orange-900">Scan this QR code in your authenticator app, or enter the manual key below. Then enter its current 6-digit code to confirm.</p>
-                {mfaSetupQr && <img src={mfaSetupQr} alt="Authenticator enrollment QR code" className="mx-auto h-60 w-60 rounded-lg border border-orange-200 bg-white p-2" />}
-                <code className="block break-all rounded bg-white p-2 text-xs font-bold">{mfaSetupSecret}</code>
-                <button type="button" onClick={confirmMfaEnrollment} disabled={mfaSetupBusy || mfaCode.length !== 6}
-                  className="rounded-lg bg-[#ea580c] px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
-                  Confirm authenticator
-                </button>
-              </div>
-            )}
-          </div>}
+          {!rotationRequired && (
+            <p className="text-[10px] text-slate-500">
+              {passwordRotated
+                ? 'Initial password changed. Sign in with your new password.'
+                : 'Municipal employee accounts are provisioned by authorized administrators.'}
+            </p>
+          )}
 
           {rotationRequired && (
             <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3">
-              <p className="text-xs font-semibold text-amber-900">Step 1 of 2 · Rotate the one-time password before authenticator setup.</p>
+              <p className="text-xs font-semibold text-amber-900">Change the one-time password before signing in.</p>
               <input type="password" autoComplete="new-password" value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)} placeholder="New password (12+ characters)"
                 className="w-full border border-slate-300 rounded-xl bg-white px-3 py-2 text-xs" />

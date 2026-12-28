@@ -134,7 +134,10 @@ test('Driver and Collector use a shared protected field operations route', () =>
   assert.match(loginPortalsSource, /requestedPortal = searchParams\.get\('portal'\)/);
   assert.match(driverLoginSource, /onSuccess\(result\.user\)/);
   assert.match(driverLoginSource, /phone-verification/);
-  assert.match(collectorLoginSource, /mfa_code: mfaCode/);
+  assert.match(collectorLoginSource, /email:\s*identifier\.trim\(\),\s*password,\s*role:\s*effectiveRole,\s*rememberMe/);
+  assert.doesNotMatch(collectorLoginSource, /mfa_code/);
+  assert.doesNotMatch(collectorLoginSource, /\/auth\/mfa\/enrollment\/start/);
+  assert.doesNotMatch(collectorLoginSource, /Set up authenticator/);
   assert.match(collectorLoginSource, /onSuccess\(result\.user\)/);
   assert.match(collectorLoginSource, /defaultRole/);
 });

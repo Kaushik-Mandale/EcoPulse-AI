@@ -533,9 +533,11 @@ def test_privileged_staff_must_rotate_password_and_enroll_mfa(staff_db, monkeypa
         InitialPasswordChangeRequest(login_id=created["login_id"], current_password=created["temporary_password"], new_password=password),
         db,
     )
-    with pytest.raises(HTTPException) as mfa_required:
-        AuthService.login_user(db, LoginRequest(email=created["login_id"], password=password, role=role))
-    assert mfa_required.value.status_code == 403
+    password_login = AuthService.login_user(
+        db, LoginRequest(email=created["login_id"], password=password, role=role),
+    )
+    assert password_login.access_token
+    assert password_login.user.role == role
 
     with pytest.raises(HTTPException) as onboarding_guard:
         start_mfa_enrollment(MfaEnrollmentStartRequest(employee_id=created["login_id"], password=created["temporary_password"]), db)

@@ -406,25 +406,76 @@ def test_driver_password_login_requires_active_verified_account(iam_context):
     assert unverified.status_code == 403
 
 
-def test_admin_login_requires_mfa_and_rejects_replayed_code(iam_context):
+def test_admin_login_allows_without_mfa_and_rejects_invalid_or_replayed_optional_code(iam_context):
     db, create_user, _ = iam_context
     admin = create_user("admin")
     no_mfa = client.post(
         "/api/auth/login",
         json={"email": admin.employee_id, "password": "ValidPassword123!", "role": "admin"},
     )
-    assert no_mfa.status_code == 403
+    assert no_mfa.status_code == 200
+    assert no_mfa.json()["user"]["role"] == "admin"
 
     prepare_admin_mfa(admin)
     db.commit()
     from server.services.iam_service import _totp_code
     import time
     code = _totp_code(TEST_TOTP_SECRET, int(time.time() // 30))
+    invalid_mfa = client.post(
+        "/api/auth/login",
+        json={"email": admin.employee_id, "password": "ValidPassword123!", "role": "admin", "mfa_code": "000000"},
+    )
+    assert invalid_mfa.status_code == 401
     payload = {"email": admin.employee_id, "password": "ValidPassword123!", "role": "admin", "mfa_code": code}
     success = client.post("/api/auth/login", json=payload)
     replay = client.post("/api/auth/login", json=payload)
     assert success.status_code == 200
     assert replay.status_code == 401
+
+
+def test_super_admin_and_municipal_login_without_mfa_preserve_security_checks(iam_context):
+    from datetime import datetime, timedelta, timezone
+    db, create_user, _ = iam_context
+    super_admin = create_user("admin", is_super_admin=True)
+    locked_admin = create_user("admin")
+    locked_admin.is_locked = True
+    locked_admin.locked_until = datetime.now(timezone.utc) + timedelta(minutes=30)
+    inactive_collector = create_user("collector")
+    inactive_collector.is_active = False
+    inactive_collector.account_status = "suspended"
+    db.commit()
+
+    ok = client.post(
+        "/api/auth/login",
+        json={"email": super_admin.employee_id, "password": "ValidPassword123!", "role": "admin"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["user"]["role"] == "admin"
+    assert ok.json()["user"]["is_super_admin"] is True
+
+    bad_pw = client.post(
+        "/api/auth/login",
+        json={"email": super_admin.employee_id, "password": "WrongPassword123!", "role": "admin"},
+    )
+    assert bad_pw.status_code == 401
+
+    wrong_role = client.post(
+        "/api/auth/login",
+        json={"email": super_admin.employee_id, "password": "ValidPassword123!", "role": "collector"},
+    )
+    assert wrong_role.status_code == 401
+
+    locked = client.post(
+        "/api/auth/login",
+        json={"email": locked_admin.employee_id, "password": "ValidPassword123!", "role": "admin"},
+    )
+    assert locked.status_code == 403
+
+    inactive = client.post(
+        "/api/auth/login",
+        json={"email": inactive_collector.employee_id, "password": "ValidPassword123!", "role": "collector"},
+    )
+    assert inactive.status_code == 403
 
 
 def test_collector_and_administrator_login_preserve_stored_roles(iam_context):
@@ -864,11 +915,12 @@ def test_collector_activation_requires_mfa_enrollment_before_sign_in(iam_context
     assert collector.account_status == "active"
     assert collector.mfa_enabled is False
 
-    blocked_login = client.post(
+    password_only_login = client.post(
         "/api/auth/login",
         json={"email": employee_id, "password": password, "role": "collector"},
     )
-    assert blocked_login.status_code == 403
+    assert password_only_login.status_code == 200
+    assert password_only_login.json()["user"]["role"] == "collector"
 
     reused = client.post(
         "/api/auth/collectors/activate",
