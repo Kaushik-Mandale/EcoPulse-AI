@@ -427,3 +427,21 @@ def test_production_startup_strict_history_fails_when_table_missing(fresh_engine
     Base.metadata.create_all(bind=fresh_engine)
     with pytest.raises(SchemaValidationError, match="schema_migrations table is missing"):
         verify_migration_history(fresh_engine, strict_missing_table=True)
+
+
+def test_verify_migration_contracts_caches_index_catalog_queries(monkeypatch, fresh_engine):
+    from server.database import migrations_runner
+    from server.database.initialization import verify_migration_contracts
+
+    Base.metadata.create_all(bind=fresh_engine)
+    calls = []
+    original = migrations_runner._inspect_index_definitions
+
+    def counted(engine, table):
+        calls.append(table)
+        return original(engine, table)
+
+    monkeypatch.setattr(migrations_runner, "_inspect_index_definitions", counted)
+    assert verify_migration_contracts(fresh_engine) is True
+    # Each table must be inspected at most once across all 13 migration contracts.
+    assert len(calls) == len(set(calls)), f"Duplicate catalog queries detected: {calls}"

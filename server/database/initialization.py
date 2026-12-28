@@ -115,7 +115,20 @@ def verify_migration_contracts(
     try:
         from server.database.migrations_runner import _missing_objects
 
-        issues = {version: _missing_objects(engine, version) for version in versions}
+        inspector = inspect(engine)
+        tables = set(inspector.get_table_names())
+        cache_kwargs = {
+            "inspector": inspector,
+            "tables": tables,
+            "columns_cache": {},
+            "pks_cache": {},
+            "fks_cache": {},
+            "indexes_cache": {},
+            "index_defs_cache": {},
+            "unique_constraints_cache": {},
+            "check_constraints_cache": {},
+        }
+        issues = {version: _missing_objects(engine, version, **cache_kwargs) for version in versions}
     except Exception as exc:
         raise SchemaValidationError(
             f"Database schema inspection failed closed ({type(exc).__name__})."
