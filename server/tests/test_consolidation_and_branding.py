@@ -93,7 +93,8 @@ def test_activation_routes_role_contracts_and_dashboard_freshness_copy():
     assert "/activate#token=" not in admin_dashboard_js
     assert "activation_token" not in admin_dashboard_js
     assert "encodeURIComponent(token)" not in admin_dashboard_js
-    assert "role: requestedRole" in collector_login_js
+    assert "const effectiveRole = restrictRole ? defaultRole : requestedRole;" in collector_login_js
+    assert "role: effectiveRole" in collector_login_js
     assert '<option value="collector">Collector</option>' in collector_login_js
     assert "API data snapshot" in admin_dashboard_js
     assert "No live feed" in admin_dashboard_js
