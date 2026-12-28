@@ -1592,13 +1592,84 @@ def _missing_data_invariants(engine, version: str) -> list[str]:
     return issues
 
 
-def _missing_objects(engine, version: str) -> list[str]:
+def _missing_objects(
+    engine,
+    version: str,
+    *,
+    inspector=None,
+    tables: Optional[set[str]] = None,
+    columns_cache: Optional[dict[str, dict[str, dict]]] = None,
+    pks_cache: Optional[dict[str, list[str]]] = None,
+    fks_cache: Optional[dict[str, list[dict]]] = None,
+    indexes_cache: Optional[dict[str, list[dict]]] = None,
+    index_defs_cache: Optional[dict[str, dict[str, dict]]] = None,
+    unique_constraints_cache: Optional[dict[str, list[dict]]] = None,
+    check_constraints_cache: Optional[dict[str, list[dict]]] = None,
+) -> list[str]:
     spec = SENTINELS.get(version)
     if not spec:
         return []
-    inspector = inspect(engine)
-    tables = set(inspector.get_table_names())
+    if inspector is None:
+        inspector = inspect(engine)
+    if tables is None:
+        tables = set(inspector.get_table_names())
     missing: list[str] = []
+
+    def _get_columns(tbl: str) -> dict[str, dict]:
+        if columns_cache is not None and tbl in columns_cache:
+            return columns_cache[tbl]
+        cols = {column["name"]: column for column in inspector.get_columns(tbl)}
+        if columns_cache is not None:
+            columns_cache[tbl] = cols
+        return cols
+
+    def _get_pk(tbl: str) -> list[str]:
+        if pks_cache is not None and tbl in pks_cache:
+            return pks_cache[tbl]
+        pk = inspector.get_pk_constraint(tbl).get("constrained_columns") or []
+        if pks_cache is not None:
+            pks_cache[tbl] = pk
+        return pk
+
+    def _get_fks(tbl: str) -> list[dict]:
+        if fks_cache is not None and tbl in fks_cache:
+            return fks_cache[tbl]
+        fks = _inspect_foreign_keys(engine, inspector, tbl)
+        if fks_cache is not None:
+            fks_cache[tbl] = fks
+        return fks
+
+    def _get_indexes(tbl: str) -> list[dict]:
+        if indexes_cache is not None and tbl in indexes_cache:
+            return indexes_cache[tbl]
+        idxs = inspector.get_indexes(tbl)
+        if indexes_cache is not None:
+            indexes_cache[tbl] = idxs
+        return idxs
+
+    def _get_index_defs(tbl: str) -> dict[str, dict]:
+        if index_defs_cache is not None and tbl in index_defs_cache:
+            return index_defs_cache[tbl]
+        defs = _inspect_index_definitions(engine, tbl)
+        if index_defs_cache is not None:
+            index_defs_cache[tbl] = defs
+        return defs
+
+    def _get_unique_constraints(tbl: str) -> list[dict]:
+        if unique_constraints_cache is not None and tbl in unique_constraints_cache:
+            return unique_constraints_cache[tbl]
+        ucs = inspector.get_unique_constraints(tbl)
+        if unique_constraints_cache is not None:
+            unique_constraints_cache[tbl] = ucs
+        return ucs
+
+    def _get_check_constraints(tbl: str) -> list[dict]:
+        if check_constraints_cache is not None and tbl in check_constraints_cache:
+            return check_constraints_cache[tbl]
+        cks = _inspect_check_constraints(engine, tbl)
+        if check_constraints_cache is not None:
+            check_constraints_cache[tbl] = cks
+        return cks
 
     # 1. Table presence
     for table in spec.get("tables", ()):  # type: ignore[arg-type]
@@ -1610,7 +1681,7 @@ def _missing_objects(engine, version: str) -> list[str]:
         table = pk_req["table"]
         if table not in tables:
             continue
-        actual_pk = inspect(engine).get_pk_constraint(table).get("constrained_columns") or []
+        actual_pk = _get_pk(table)
         if actual_pk != list(pk_req["columns"]):
             missing.append(
                 f"primary key on {table} mismatch (expected {list(pk_req['columns'])}, found {actual_pk})"
@@ -1620,7 +1691,7 @@ def _missing_objects(engine, version: str) -> list[str]:
     for table, columns in spec.get("columns", {}).items():  # type: ignore[union-attr]
         if table not in tables:
             continue
-        existing = {column["name"]: column for column in inspector.get_columns(table)}
+        existing = _get_columns(table)
         if isinstance(columns, (list, tuple)):
             for column in columns:
                 if column not in existing:
@@ -1710,7 +1781,7 @@ def _missing_objects(engine, version: str) -> list[str]:
         ref_cols = list(fk_req.get("referred_columns", ("id",)))
         req_ondelete = fk_req.get("ondelete")
 
-        fks = _inspect_foreign_keys(engine, inspector, table)
+        fks = _get_fks(table)
         matched_fk = None
         for fk in fks:
             if (
@@ -1748,8 +1819,8 @@ def _missing_objects(engine, version: str) -> list[str]:
             engine.dialect.name, idx_req.get("partial_predicate")
         )
 
-        indexes = inspector.get_indexes(table)
-        unique_constraints = inspector.get_unique_constraints(table)
+        indexes = _get_indexes(table)
+        unique_constraints = _get_unique_constraints(table)
 
         matched_idx = None
         # When a specific index name is required, match by name first so two
@@ -1792,7 +1863,7 @@ def _missing_objects(engine, version: str) -> list[str]:
             continue
 
         idx_name = matched_idx.get("name")
-        idx_defs = _inspect_index_definitions(engine, table)
+        idx_defs = _get_index_defs(table)
         idx_info = idx_defs.get(idx_name) if idx_name else None
         actual_cols = (idx_info or {}).get("columns") or matched_idx.get("column_names") or []
         if actual_cols != req_cols:
@@ -1846,8 +1917,8 @@ def _missing_objects(engine, version: str) -> list[str]:
             continue
         req_cols = list(uq_req["columns"])
         req_name = uq_req.get("name")
-        unique_constraints = inspector.get_unique_constraints(table)
-        indexes = inspector.get_indexes(table)
+        unique_constraints = _get_unique_constraints(table)
+        indexes = _get_indexes(table)
         matched = False
         for uc in unique_constraints:
             if uc.get("column_names") == req_cols and (not req_name or uc.get("name") == req_name):
@@ -1873,7 +1944,7 @@ def _missing_objects(engine, version: str) -> list[str]:
             continue
         col = ck_req["column"]
         allowed = tuple(ck_req["allowed_values"])
-        constraints = _inspect_check_constraints(engine, table)
+        constraints = _get_check_constraints(table)
         if not any(_check_constraint_matches(c.get("sqltext", ""), col, allowed) for c in constraints):
             missing.append(
                 f"check constraint on {table}.{col} IN {list(allowed)}"
