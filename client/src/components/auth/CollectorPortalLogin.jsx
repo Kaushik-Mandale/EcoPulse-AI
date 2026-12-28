@@ -90,10 +90,11 @@ const CollectorPortalLogin = ({ onSuccess, onOpenForgotPassword, defaultRole = '
     }
 
     setIsSubmitting(true);
+    const effectiveRole = restrictRole ? defaultRole : requestedRole;
 
     try {
       const result = await loginUser({
-        email: identifier.trim(), password, role: requestedRole, mfa_code: mfaCode, rememberMe
+        email: identifier.trim(), password, role: effectiveRole, mfa_code: mfaCode, rememberMe
       });
       if (!result?.user?.role) throw new Error('The authenticated account role could not be verified. Please sign in again.');
       setAuthSuccess(true);
