@@ -242,12 +242,12 @@ def _make_pre_011_database(engine, *, registry_exists: bool):
 
         connection.execute(
             text("INSERT INTO users (id, full_name, email, employee_id, login_id, "
-                 "hashed_password, role, ward, phone, is_active, is_verified, "
+                 "hashed_password, role, ward, phone, is_active, is_verified, verified_at, "
                  "is_super_admin, must_change_password, mfa_secret_enc, mfa_enabled, "
                  "session_version, account_status) VALUES "
                  "(1, 'Local Super Admin', 'local-admin@example.test', 'SUP-LOCAL-001', "
                  "'SUP-LOCAL-001', 'preserved-password-hash', 'admin', 'Ward 1', "
-                 "'9000000001', 1, 1, 1, 0, 'preserved-encrypted-mfa', 1, 17, 'active')")
+                 "'9000000001', 1, 1, CURRENT_TIMESTAMP, 1, 0, 'preserved-encrypted-mfa', 1, 17, 'active')")
         )
         connection.execute(
             text("INSERT INTO complaints (id, tracking_number, ward, location_address, "
@@ -378,3 +378,52 @@ def test_production_lifespan_allows_compatible_schema(monkeypatch, fresh_engine)
     context = main.lifespan(main.app)
     _run_synchronous_lifespan_awaitable(context.__aenter__())
     _run_synchronous_lifespan_awaitable(context.__aexit__(None, None, None))
+
+
+def test_production_startup_checks_001_to_004_contracts(fresh_engine):
+    Base.metadata.create_all(bind=fresh_engine)
+    with fresh_engine.begin() as connection:
+        connection.execute(text("DROP INDEX ix_complaints_tracking_secret"))
+    with pytest.raises(SchemaValidationError, match="tracking_secret"):
+        initialize_database(fresh_engine, "production")
+
+
+def test_production_startup_fails_on_applying_marker(fresh_engine):
+    from server.database.migrations_runner import APPLYING_METHOD, HISTORY_TABLE, ensure_history_table
+
+    Base.metadata.create_all(bind=fresh_engine)
+    ensure_history_table(fresh_engine)
+    with fresh_engine.begin() as connection:
+        connection.execute(
+            text(
+                f"INSERT INTO {HISTORY_TABLE} (version, name, checksum, method) "
+                "VALUES ('013', 'complaint_duplicate_image_detection', 'abc', :method)"
+            ),
+            {"method": APPLYING_METHOD},
+        )
+    with pytest.raises(SchemaValidationError, match="Incomplete migration state"):
+        initialize_database(fresh_engine, "production")
+
+
+def test_production_startup_fails_on_checksum_mismatch(fresh_engine):
+    from server.database.migrations_runner import HISTORY_TABLE, ensure_history_table
+
+    Base.metadata.create_all(bind=fresh_engine)
+    ensure_history_table(fresh_engine)
+    with fresh_engine.begin() as connection:
+        connection.execute(
+            text(
+                f"INSERT INTO {HISTORY_TABLE} (version, name, checksum, method) "
+                "VALUES ('001', 'add_whatsapp_citizen_id_to_complaints', 'deadbeef', 'applied')"
+            )
+        )
+    with pytest.raises(SchemaValidationError, match="checksum mismatch"):
+        initialize_database(fresh_engine, "production")
+
+
+def test_production_startup_strict_history_fails_when_table_missing(fresh_engine):
+    from server.database.initialization import verify_migration_history
+
+    Base.metadata.create_all(bind=fresh_engine)
+    with pytest.raises(SchemaValidationError, match="schema_migrations table is missing"):
+        verify_migration_history(fresh_engine, strict_missing_table=True)

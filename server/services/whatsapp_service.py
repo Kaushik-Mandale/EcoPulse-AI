@@ -25,6 +25,13 @@ from server.services.media_storage import (
 )
 from server.services.complaint_service import _is_tracking_number_collision
 from server.services.duplicate_image_service import compute_image_hashes, find_duplicate_complaint
+from server.services.waste_classifier_service import (
+    ClassificationOutcome,
+    ClassifierError,
+    ClassifierResponseError,
+    ClassifierUnavailableError,
+    get_waste_classifier,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -961,7 +968,11 @@ class WhatsAppService:
             raise RetryableWhatsAppError("Meta returned an invalid outbound response") from None
 
     @staticmethod
-    def fetch_and_store_meta_media(media_id: str) -> dict:
+    def fetch_and_store_meta_media(
+        media_id: str,
+        *,
+        _raw_bytes_out: Optional[list[bytes]] = None,
+    ) -> dict:
         """
         Executes two-step Meta Graph API media retrieval:
         1. Fetch media metadata (download URL, MIME type, size)
@@ -1047,6 +1058,8 @@ class WhatsAppService:
             )
 
             logger.info("[META MEDIA] Image retrieved, validated, and stored (%d bytes).", len(content))
+            if _raw_bytes_out is not None:
+                _raw_bytes_out.append(content)
             return {
                 "success": True,
                 "storage_ref": storage_ref,
@@ -1629,7 +1642,13 @@ class WhatsAppService:
                     WhatsAppService.send_meta_location_request(citizen.phone_number, reply)
                     return {"status": "awaiting_location", "reply": reply, "image_url": pending["image_url"]}
 
-                media_res = WhatsAppService.fetch_and_store_meta_media(media_id)
+                raw_bytes_buf: list[bytes] = []
+                if getattr(config, "WASTE_CLASSIFIER_ENABLED", False):
+                    media_res = WhatsAppService.fetch_and_store_meta_media(
+                        media_id, _raw_bytes_out=raw_bytes_buf
+                    )
+                else:
+                    media_res = WhatsAppService.fetch_and_store_meta_media(media_id)
                 if not media_res.get("success"):
                     if media_res.get("retryable"):
                         raise RetryableWhatsAppError("Meta image retrieval temporarily failed")
@@ -1638,21 +1657,119 @@ class WhatsAppService:
                     return {"status": "media_error", "reply": reply, "error": media_res.get("error")}
 
                 stored_ref = media_res["storage_ref"]
-                citizen.conversation_state = "AWAITING_LOCATION"
-                citizen.pending_complaint_data = json.dumps({
+                sha256_hash = media_res.get("sha256")
+                phash_val = media_res.get("phash")
+                mime_type = media_res.get("mime_type") or "image/jpeg"
+                raw_bytes = raw_bytes_buf[0] if raw_bytes_buf else media_res.get("content")
+                waste_type_label = "Mixed Municipal Waste"
+
+                # Stage A: ImageGuard early duplicate check (before external classifier).
+                # Note: location is not yet provided at photo ingestion, so location-dependent
+                # duplicates cannot be conclusively confirmed here (find_duplicate_complaint
+                # returns 'review' without location). The authoritative duplicate check that
+                # enforces category/location linking and DriverTask suppression runs at the
+                # location confirmation step below under advisory locking.
+                if sha256_hash or phash_val:
+                    early_dup = find_duplicate_complaint(
+                        db,
+                        image_sha256=sha256_hash,
+                        image_phash=phash_val,
+                        category=waste_type_label,
+                    )
+                    if early_dup.action == "link" and early_dup.matched_complaint is not None:
+                        dup_reply = strings.get(
+                            "waste_duplicate_confirmed",
+                            "Duplicate complaint detected for ticket #{ticket}.",
+                        ).format(ticket=early_dup.matched_complaint.tracking_number)
+                        WhatsAppService.send_meta_whatsapp(citizen.phone_number, dup_reply)
+                        return {
+                            "status": "duplicate_confirmed",
+                            "reply": dup_reply,
+                            "duplicate_of_complaint_id": early_dup.matched_complaint.id,
+                            "duplicate_match_type": early_dup.match_type,
+                        }
+
+                # Stage B: External waste image classifier (isolated service adapter).
+                # Disabled by default until WASTE_CLASSIFIER_ENABLED=true is configured.
+                classification_meta = None
+                if getattr(config, "WASTE_CLASSIFIER_ENABLED", False):
+                    if not raw_bytes:
+                        unavail_reply = strings["waste_classifier_unavailable"]
+                        citizen.conversation_state = "AWAITING_PHOTO"
+                        db.commit()
+                        WhatsAppService.send_meta_whatsapp(citizen.phone_number, unavail_reply)
+                        return {
+                            "status": "classifier_unavailable",
+                            "retryable": True,
+                            "reply": unavail_reply,
+                            "error": "Missing raw image bytes for classification",
+                        }
+                    try:
+                        clf_result = get_waste_classifier().classify(raw_bytes, mime_type)
+                    except (ClassifierUnavailableError, ClassifierResponseError, ClassifierError) as exc:
+                        logger.warning("[WASTE CLASSIFIER] Verification failed (%s): %s", type(exc).__name__, exc)
+                        unavail_reply = strings["waste_classifier_unavailable"]
+                        citizen.conversation_state = "AWAITING_PHOTO"
+                        db.commit()
+                        WhatsAppService.send_meta_whatsapp(citizen.phone_number, unavail_reply)
+                        return {
+                            "status": "classifier_unavailable",
+                            "retryable": True,
+                            "reply": unavail_reply,
+                            "error": type(exc).__name__,
+                        }
+
+                    if clf_result.classification == ClassificationOutcome.NOT_WASTE:
+                        citizen.conversation_state = "AWAITING_PHOTO"
+                        citizen.pending_complaint_data = None
+                        db.commit()
+                        reject_reply = strings["waste_not_waste_rejected"]
+                        WhatsAppService.send_meta_whatsapp(citizen.phone_number, reject_reply)
+                        return {
+                            "status": "not_waste_rejected",
+                            "reply": reject_reply,
+                            "classification": clf_result.model_dump(mode="json"),
+                        }
+
+                    if not clf_result.is_approved:
+                        citizen.conversation_state = "AWAITING_PHOTO"
+                        citizen.pending_complaint_data = None
+                        db.commit()
+                        resubmit_reply = strings["waste_poor_quality_resubmit"]
+                        WhatsAppService.send_meta_whatsapp(citizen.phone_number, resubmit_reply)
+                        return {
+                            "status": "poor_quality_resubmit",
+                            "reply": resubmit_reply,
+                            "classification": clf_result.model_dump(mode="json"),
+                        }
+
+                    # Preserve canonical waste_type_label for ImageGuard category matching;
+                    # store detailed classifier prediction separately in pending_complaint_data.
+                    classification_meta = clf_result.model_dump(mode="json")
+
+                pending_payload = {
                     "flow": "waste",
                     "image_url": stored_ref,
                     "media_id": media_id,
-                    "mime_type": media_res.get("mime_type"),
-                    "sha256": media_res.get("sha256"),
-                    "phash": media_res.get("phash"),
+                    "mime_type": mime_type,
+                    "sha256": sha256_hash,
+                    "phash": phash_val,
                     "file_size": media_res.get("file_size"),
-                    "waste_type": "Mixed Municipal Waste"
-                })
+                    "waste_type": waste_type_label,
+                }
+                if classification_meta is not None:
+                    pending_payload["waste_classification"] = classification_meta
+
+                citizen.conversation_state = "AWAITING_LOCATION"
+                citizen.pending_complaint_data = json.dumps(pending_payload)
                 db.commit()
 
-                # Step 1: Confirm photo received
-                photo_ack = strings.get("photo_received_ack", "📸 Photo received! / फोटो प्राप्त झाला! ✅")
+                # Step 1: Confirm photo received / verified
+                photo_ack = (
+                    strings["waste_genuine_accepted"]
+                    if classification_meta is not None
+                    else strings.get("photo_received_ack", "📸 Photo received! / फोटो प्राप्त झाला! ✅")
+                )
                 WhatsAppService.send_meta_whatsapp(citizen.phone_number, photo_ack)
 
                 # Step 2 & 3: Send native WhatsApp location request message

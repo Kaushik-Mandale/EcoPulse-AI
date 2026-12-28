@@ -854,14 +854,17 @@ def test_postgres_adoption_rejects_incorrect_partial_predicate(
 
 
 def test_postgres_fresh_orm_schema_matches_migration_sentinels(pg_engine):
+    from server.database.initialization import _ensure_initial_ward_registry
+
     _reset_to_current_models(pg_engine)
+    _ensure_initial_ward_registry(pg_engine)
 
     migrations = discover_migrations()
     for version in ("001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"):
         assert _missing_objects(pg_engine, version) == []
 
-    # The supported fresh setup is ORM create_all; verify the migration runner
-    # accepts its complete 001-012 sentinel contract without applying DDL.
+    # The supported fresh setup is ORM create_all + initial ward registry seed;
+    # verify the migration runner accepts its complete 001-012 contract without DDL.
     assert adopt_existing(pg_engine, migrations, through_version="012") == [
         "000", "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012",
     ]

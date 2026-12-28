@@ -138,18 +138,18 @@ SENTINELS = {
                     "nullable": True,
                 },
                 "full_name": {
-                    "default_contains": "Dhule Citizen",
+                    "default_equals_any": ("'Dhule Citizen'", "'Dhule Citizen'::character varying"),
                 },
             },
             "whatsapp_link_tokens": {
                 "id": {"type": ("INTEGER", "INT", "BIGINT")},
                 "user_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": False},
                 "token_hash": {"type": ("VARCHAR",), "length": 64, "nullable": False},
-                "expires_at": {"nullable": False},
-                "consumed_at": {"nullable": True},
-                "whatsapp_phone": {"nullable": True},
-                "attempt_count": {"nullable": False},
-                "created_at": {"nullable": False},
+                "expires_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": False},
+                "consumed_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": True},
+                "whatsapp_phone": {"type": ("VARCHAR",), "length": 30, "nullable": True},
+                "attempt_count": {"type": ("INTEGER", "INT"), "nullable": False, "default_equals_any": ("0",)},
+                "created_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": False, "default_equals_any": ("CURRENT_TIMESTAMP", "now()")},
             },
         },
         "foreign_keys": (
@@ -199,24 +199,31 @@ SENTINELS = {
     },
     "004": {
         "tables": ("mobile_otp_tokens", "users"),
+        "primary_keys": ({"table": "mobile_otp_tokens", "columns": ("id",)},),
         "columns": {
             "mobile_otp_tokens": {
                 "id": {"type": ("INTEGER", "INT", "BIGINT")},
-                "id": {"type": ("INTEGER", "INT", "BIGINT")},
                 "phone": {"type": ("VARCHAR",), "length": 20, "nullable": False},
                 "otp_hash": {"type": ("VARCHAR",), "length": 64, "nullable": False},
-                "purpose": {"type": ("VARCHAR",), "length": 20, "nullable": False},
-                "ip_address": {"nullable": True},
-                "attempts": {"nullable": False},
-                "max_attempts": {"nullable": False},
-                "expires_at": {"nullable": False},
-                "consumed_at": {"nullable": True},
-                "created_at": {"nullable": False},
+                "purpose": {
+                    "type": ("VARCHAR",), "length": 20, "nullable": False,
+                    "default_equals_any": ("'login'", "'login'::character varying"),
+                },
+                "ip_address": {"type": ("VARCHAR",), "length": 50, "nullable": True},
+                "attempts": {"type": ("INTEGER", "INT"), "nullable": False, "default_equals_any": ("0",)},
+                "max_attempts": {"type": ("INTEGER", "INT"), "nullable": False, "default_equals_any": ("5",)},
+                "expires_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": False},
+                "consumed_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": True},
+                "created_at": {
+                    "type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"),
+                    "nullable": False,
+                    "default_equals_any": ("CURRENT_TIMESTAMP", "now()"),
+                },
             },
             "users": {
-                "email": {"nullable": True},
-                "hashed_password": {"nullable": True},
-                "phone": {"nullable": True},
+                "email": {"type": ("VARCHAR",), "length": 120, "nullable": True},
+                "hashed_password": {"type": ("VARCHAR",), "length": 255, "nullable": True},
+                "phone": {"type": ("VARCHAR",), "length": 20, "nullable": True},
             },
         },
         "indexes": (
@@ -243,20 +250,28 @@ SENTINELS = {
     },
     "011": {
         "tables": ("municipalities", "wards", "users"),
+        "primary_keys": (
+            {"table": "municipalities", "columns": ("id",)},
+            {"table": "wards", "columns": ("id",)},
+        ),
         "columns": {
             "municipalities": {
                 "id": {"type": ("INTEGER", "INT", "BIGINT")},
                 "code": {"type": ("VARCHAR",), "length": 40, "nullable": False},
                 "name": {"type": ("VARCHAR",), "length": 120, "nullable": False},
-                "is_active": {"nullable": False},
+                "is_active": {"type": ("BOOLEAN", "BOOL"), "nullable": False, "default_contains_any": ("true", "1")},
+                "created_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": False, "default_equals_any": ("CURRENT_TIMESTAMP", "now()")},
+                "updated_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": False, "default_equals_any": ("CURRENT_TIMESTAMP", "now()")},
             },
             "wards": {
                 "id": {"type": ("INTEGER", "INT", "BIGINT")},
                 "municipality_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": False},
                 "ward_number": {"type": ("VARCHAR",), "length": 30, "nullable": False},
                 "display_name": {"type": ("VARCHAR",), "length": 120, "nullable": False},
-                "locality_description": {"nullable": True},
-                "is_active": {"nullable": False},
+                "locality_description": {"type": ("TEXT",), "nullable": True},
+                "is_active": {"type": ("BOOLEAN", "BOOL"), "nullable": False, "default_contains_any": ("true", "1")},
+                "created_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": False, "default_equals_any": ("CURRENT_TIMESTAMP", "now()")},
+                "updated_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": False, "default_equals_any": ("CURRENT_TIMESTAMP", "now()")},
             },
             "users": {
                 "municipality_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": True},
@@ -280,6 +295,7 @@ SENTINELS = {
     },
     "012": {
         "tables": ("event_reports",),
+        "primary_keys": ({"table": "event_reports", "columns": ("id",)},),
         "columns": {
             "event_reports": {
                 "id": {"type": ("INTEGER", "INT", "BIGINT")},
@@ -288,15 +304,26 @@ SENTINELS = {
                 "citizen_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": True},
                 "whatsapp_citizen_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": False},
                 "category": {"type": ("VARCHAR",), "length": 80, "nullable": False},
-                "event_date": {"nullable": False},
+                "event_date": {"type": ("DATE",), "nullable": False},
                 "event_time": {"type": ("VARCHAR",), "length": 8, "nullable": False},
                 "location_address": {"type": ("VARCHAR",), "length": 512, "nullable": False},
-                "latitude": {"nullable": True},
-                "longitude": {"nullable": True},
-                "status": {"type": ("VARCHAR",), "length": 20, "nullable": False},
-                "created_at": {"nullable": False},
+                "latitude": {"type": ("DOUBLE", "FLOAT", "REAL"), "nullable": True},
+                "longitude": {"type": ("DOUBLE", "FLOAT", "REAL"), "nullable": True},
+                "status": {
+                    "type": ("VARCHAR",), "length": 20, "nullable": False,
+                    "default_equals_any": ("'submitted'", "'submitted'::character varying"),
+                },
+                "created_at": {
+                    "type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"),
+                    "nullable": False,
+                    "default_equals_any": ("CURRENT_TIMESTAMP", "now()"),
+                },
             },
         },
+        "unique_constraints": (
+            {"table": "event_reports", "columns": ("reference_id",), "name": "uq_event_reports_reference_id"},
+            {"table": "event_reports", "columns": ("source_message_id",), "name": "uq_event_reports_source_message_id"},
+        ),
         "foreign_keys": (
             {"table": "event_reports", "columns": ("citizen_id",), "referred_table": "users", "referred_columns": ("id",), "ondelete": "SET NULL"},
             {"table": "event_reports", "columns": ("whatsapp_citizen_id",), "referred_table": "whatsapp_citizens", "referred_columns": ("id",), "ondelete": "RESTRICT"},
@@ -451,33 +478,107 @@ SENTINELS = {
     },
     "007": {
         "tables": ("account_invitations", "security_audit_events"),
+        "primary_keys": (
+            {"table": "account_invitations", "columns": ("id",)},
+            {"table": "security_audit_events", "columns": ("id",)},
+        ),
         "columns": {
             "users": {
-                "is_verified": {"nullable": False},
-                "is_super_admin": {"nullable": False},
-                "session_version": {"nullable": False},
-                "account_status": {"nullable": False},
+                "is_verified": {"type": ("BOOLEAN", "BOOL"), "nullable": False, "default_contains_any": ("false", "0")},
+                "is_super_admin": {"type": ("BOOLEAN", "BOOL"), "nullable": False, "default_contains_any": ("false", "0")},
+                "mfa_secret_enc": {"type": ("VARCHAR",), "length": 512, "nullable": True},
+                "mfa_enabled": {"type": ("BOOLEAN", "BOOL"), "nullable": False, "default_contains_any": ("false", "0")},
+                "mfa_last_verified_step": {"type": ("BIGINT", "INTEGER", "INT"), "nullable": True},
+                "session_version": {"type": ("INTEGER", "INT"), "nullable": False, "default_equals_any": ("0",)},
+                "account_status": {
+                    "type": ("VARCHAR",), "length": 30, "nullable": False,
+                    "default_equals_any": ("'active'", "'active'::character varying"),
+                },
+                "vehicle_assignment": {"type": ("VARCHAR",), "length": 100, "nullable": True},
+                "created_by_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": True},
+                "approved_by_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": True},
+                "verified_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": True},
+                "activated_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": True},
+                "suspended_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": True},
+                "deactivated_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": True},
+                "mfa_enrolled_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": True},
+                "eco_coins": {"default_equals_any": ("0",)},
             },
             "account_invitations": {
                 "id": {"type": ("INTEGER", "INT", "BIGINT")},
-                "user_id": {"nullable": False},
-                "role": {"nullable": False},
-                "token_hash": {"nullable": False},
-                "expires_at": {"nullable": False},
+                "user_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": False},
+                "role": {"type": ("VARCHAR",), "length": 20, "nullable": False},
+                "token_hash": {"type": ("VARCHAR",), "length": 64, "nullable": False},
+                "created_by_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": True},
+                "approved_by_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": True},
+                "created_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": False, "default_equals_any": ("CURRENT_TIMESTAMP", "now()")},
+                "expires_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": False},
+                "consumed_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": True},
+                "revoked_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": True},
             },
             "security_audit_events": {
                 "id": {"type": ("INTEGER", "INT", "BIGINT")},
-                "action": {"nullable": False},
-                "created_at": {"nullable": False},
+                "actor_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": True},
+                "target_user_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": True},
+                "actor_employee_id": {"type": ("VARCHAR",), "length": 50, "nullable": True},
+                "target_employee_id": {"type": ("VARCHAR",), "length": 50, "nullable": True},
+                "action": {"type": ("VARCHAR",), "length": 80, "nullable": False},
+                "details": {"type": ("TEXT",), "nullable": True},
+                "created_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": False, "default_equals_any": ("CURRENT_TIMESTAMP", "now()")},
             },
         },
+        "unique_constraints": (
+            {"table": "account_invitations", "columns": ("token_hash",)},
+        ),
         "foreign_keys": (
+            {
+                "table": "users",
+                "columns": ("created_by_id",),
+                "referred_table": "users",
+                "referred_columns": ("id",),
+                "ondelete": "SET NULL",
+            },
+            {
+                "table": "users",
+                "columns": ("approved_by_id",),
+                "referred_table": "users",
+                "referred_columns": ("id",),
+                "ondelete": "SET NULL",
+            },
             {
                 "table": "account_invitations",
                 "columns": ("user_id",),
                 "referred_table": "users",
                 "referred_columns": ("id",),
                 "ondelete": "CASCADE",
+            },
+            {
+                "table": "account_invitations",
+                "columns": ("created_by_id",),
+                "referred_table": "users",
+                "referred_columns": ("id",),
+                "ondelete": "SET NULL",
+            },
+            {
+                "table": "account_invitations",
+                "columns": ("approved_by_id",),
+                "referred_table": "users",
+                "referred_columns": ("id",),
+                "ondelete": "SET NULL",
+            },
+            {
+                "table": "security_audit_events",
+                "columns": ("actor_id",),
+                "referred_table": "users",
+                "referred_columns": ("id",),
+                "ondelete": "SET NULL",
+            },
+            {
+                "table": "security_audit_events",
+                "columns": ("target_user_id",),
+                "referred_table": "users",
+                "referred_columns": ("id",),
+                "ondelete": "SET NULL",
             },
         ),
         "indexes": (
@@ -510,23 +611,56 @@ SENTINELS = {
     },
     "008": {
         "tables": ("task_evidence", "task_events"),
+        "primary_keys": (
+            {"table": "task_evidence", "columns": ("id",)},
+            {"table": "task_events", "columns": ("id",)},
+        ),
         "columns": {
             "task_evidence": {
-                "task_id": {"nullable": False}, "complaint_id": {"nullable": False},
-                "driver_id": {"nullable": False}, "after_image_ref": {"nullable": False},
-                "collected_at": {"nullable": False}, "status": {"nullable": False},
-                "reviewed_by_id": {"nullable": True}, "rejection_reason": {"nullable": True},
+                "id": {"type": ("INTEGER", "INT", "BIGINT")},
+                "task_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": False},
+                "complaint_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": False},
+                "driver_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": False},
+                "before_image_ref": {"type": ("VARCHAR",), "length": 512, "nullable": True},
+                "after_image_ref": {"type": ("VARCHAR",), "length": 512, "nullable": False},
+                "collection_notes": {"type": ("TEXT",), "nullable": True},
+                "collected_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": False, "default_equals_any": ("CURRENT_TIMESTAMP", "now()")},
+                "submitted_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": True},
+                "status": {
+                    "type": ("VARCHAR",), "length": 20, "nullable": False,
+                    "default_equals_any": ("'submitted'", "'submitted'::character varying"),
+                },
+                "reviewed_by_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": True},
+                "reviewed_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": True},
+                "rejection_reason": {"type": ("TEXT",), "nullable": True},
+                "created_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": False, "default_equals_any": ("CURRENT_TIMESTAMP", "now()")},
             },
             "task_events": {
-                "task_id": {"nullable": False}, "event_type": {"nullable": False},
-                "from_status": {"nullable": True}, "to_status": {"nullable": True},
-                "created_at": {"nullable": False},
+                "id": {"type": ("INTEGER", "INT", "BIGINT")},
+                "task_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": False},
+                "actor_user_id": {"type": ("INTEGER", "INT", "BIGINT"), "nullable": True},
+                "actor_role": {"type": ("VARCHAR",), "length": 30, "nullable": True},
+                "event_type": {"type": ("VARCHAR",), "length": 40, "nullable": False},
+                "from_status": {"type": ("VARCHAR",), "length": 30, "nullable": True},
+                "to_status": {"type": ("VARCHAR",), "length": 30, "nullable": True},
+                "details": {"type": ("TEXT",), "nullable": True},
+                "created_at": {"type": ("TIMESTAMP", "TIMESTAMPTZ", "DATETIME"), "nullable": False, "default_equals_any": ("CURRENT_TIMESTAMP", "now()")},
             },
         },
+        "check_constraints": (
+            {
+                "table": "task_evidence",
+                "column": "status",
+                "allowed_values": ("submitted", "pending", "approved", "rejected"),
+            },
+        ),
         "foreign_keys": (
             {"table": "task_evidence", "columns": ("task_id",), "referred_table": "tasks", "referred_columns": ("id",), "ondelete": "RESTRICT"},
             {"table": "task_evidence", "columns": ("complaint_id",), "referred_table": "complaints", "referred_columns": ("id",), "ondelete": "RESTRICT"},
+            {"table": "task_evidence", "columns": ("driver_id",), "referred_table": "users", "referred_columns": ("id",)},
+            {"table": "task_evidence", "columns": ("reviewed_by_id",), "referred_table": "users", "referred_columns": ("id",)},
             {"table": "task_events", "columns": ("task_id",), "referred_table": "tasks", "referred_columns": ("id",), "ondelete": "RESTRICT"},
+            {"table": "task_events", "columns": ("actor_user_id",), "referred_table": "users", "referred_columns": ("id",), "ondelete": "SET NULL"},
         ),
         "indexes": (
             {"table": "task_evidence", "columns": ("task_id",), "name": "ix_task_evidence_task_id"},
@@ -1307,6 +1441,157 @@ def _inspect_index_definitions(engine, table: str) -> dict[str, dict]:
     return defs
 
 
+def _inspect_check_constraints(engine, table: str) -> list[dict]:
+    """Return check constraints for *table* as [{'name': ..., 'sqltext': ...}].
+
+    PostgreSQL catalog errors propagate so inspection fails closed.
+    """
+    if engine.dialect.name == "postgresql":
+        with engine.connect() as conn:
+            rows = conn.execute(
+                text(
+                    "SELECT c.conname, pg_get_constraintdef(c.oid) "
+                    "FROM pg_constraint c "
+                    "JOIN pg_class tbl ON tbl.oid = c.conrelid "
+                    "JOIN pg_namespace ns ON ns.oid = tbl.relnamespace "
+                    "WHERE c.contype = 'c' "
+                    "  AND tbl.relname = :tbl "
+                    "  AND ns.nspname = current_schema()"
+                ),
+                {"tbl": table},
+            ).fetchall()
+        return [{"name": r[0], "sqltext": r[1] or ""} for r in rows]
+
+    inspector = inspect(engine)
+    constraints = inspector.get_check_constraints(table)
+    if constraints:
+        return [
+            {"name": c.get("name"), "sqltext": c.get("sqltext") or ""}
+            for c in constraints
+        ]
+    # Fallback for older SQLite/SQLAlchemy combinations that omit inline CHECKs.
+    if engine.dialect.name == "sqlite":
+        with engine.connect() as conn:
+            row = conn.execute(
+                text("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = :tbl"),
+                {"tbl": table},
+            ).fetchone()
+        if row and row[0]:
+            return [
+                {"name": None, "sqltext": match.group(1)}
+                for match in re.finditer(r"\bCHECK\s*\(([^;]+?)\)", row[0], re.IGNORECASE)
+            ]
+    return []
+
+
+def _check_constraint_matches(sqltext: str, column: str, allowed_values: Iterable[str]) -> bool:
+    """Match IN (...) and PostgreSQL ANY (ARRAY[...]) CHECK expressions."""
+    expr = sqltext.lower()
+    if not re.search(rf"\b{re.escape(column.lower())}\b", expr):
+        return False
+    literals = {match.group(1).lower() for match in re.finditer(r"'([^']*)'", expr)}
+    expected = {val.lower() for val in allowed_values}
+    return literals == expected and (
+        bool(re.search(r"\bin\s*\(", expr)) or bool(re.search(r"\bany\s*\(\s*\(?\s*array\s*\[", expr))
+    )
+
+
+def _missing_data_invariants(engine, version: str) -> list[str]:
+    """Read-only aggregate data/seed invariant checks for historical migrations.
+
+    Kept strictly separate from _missing_objects() so reconcile(clear_version=...)
+    never treats a partial DDL+missing-data state as safe to clear.
+    Never emits PII (aggregate counts and ward numbers only).
+    """
+    inspector = inspect(engine)
+    tables = set(inspector.get_table_names())
+    issues: list[str] = []
+    is_sqlite = engine.dialect.name == "sqlite"
+
+    if version == "007":
+        if "users" not in tables:
+            return issues
+        false_expr = "0" if is_sqlite else "FALSE"
+        true_expr = "1" if is_sqlite else "TRUE"
+        with engine.connect() as conn:
+            bad_status_count = int(
+                conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM users "
+                        "WHERE account_status IS NULL OR account_status = '' "
+                        f"OR (account_status = 'active' AND is_active = {false_expr})"
+                    )
+                ).scalar()
+                or 0
+            )
+            if bad_status_count:
+                issues.append(
+                    f"data invariant 007: {bad_status_count} user row(s) have missing/empty "
+                    "account_status or account_status='active' with is_active=false"
+                )
+            unapproved_verified_staff = int(
+                conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM users "
+                        "WHERE role IN ('driver', 'admin', 'collector') "
+                        f"AND is_verified = {true_expr} AND verified_at IS NULL"
+                    )
+                ).scalar()
+                or 0
+            )
+            if unapproved_verified_staff:
+                issues.append(
+                    f"data invariant 007: {unapproved_verified_staff} staff row(s) are "
+                    "verified without verified_at"
+                )
+
+    elif version == "011":
+        if not {"municipalities", "wards", "users"} <= tables:
+            return issues
+        with engine.connect() as conn:
+            dhule_id = conn.execute(
+                text("SELECT id FROM municipalities WHERE code = 'DHULE'")
+            ).scalar()
+            if dhule_id is None:
+                issues.append("data invariant 011: municipality seed row code='DHULE' is missing")
+                return issues
+            ward_numbers = {
+                str(row[0])
+                for row in conn.execute(
+                    text("SELECT ward_number FROM wards WHERE municipality_id = :mid"),
+                    {"mid": dhule_id},
+                ).fetchall()
+            }
+            missing_wards = [str(n) for n in range(1, 20) if str(n) not in ward_numbers]
+            if missing_wards:
+                issues.append(
+                    f"data invariant 011: missing DHULE ward seed row(s): {missing_wards}"
+                )
+            unmapped_users = int(
+                conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM users AS u "
+                        "WHERE u.ward_id IS NULL "
+                        "AND (u.municipality_id IS NULL OR u.municipality_id = :mid) "
+                        "AND EXISTS ("
+                        "    SELECT 1 FROM wards AS w "
+                        "    WHERE w.municipality_id = :mid "
+                        "      AND lower(trim(w.display_name)) = lower(trim(u.ward))"
+                        ")"
+                    ),
+                    {"mid": dhule_id},
+                ).scalar()
+                or 0
+            )
+            if unmapped_users:
+                issues.append(
+                    f"data invariant 011: {unmapped_users} user row(s) have matching legacy "
+                    "ward names but ward_id is NULL"
+                )
+
+    return issues
+
+
 def _missing_objects(engine, version: str) -> list[str]:
     spec = SENTINELS.get(version)
     if not spec:
@@ -1554,6 +1839,46 @@ def _missing_objects(engine, version: str) -> list[str]:
                         f"found '{actual_pred}'"
                     )
 
+    # 5. Unique constraints (may be backed by UNIQUE constraint or unique index)
+    for uq_req in spec.get("unique_constraints", ()):
+        table = uq_req["table"]
+        if table not in tables:
+            continue
+        req_cols = list(uq_req["columns"])
+        req_name = uq_req.get("name")
+        unique_constraints = inspector.get_unique_constraints(table)
+        indexes = inspector.get_indexes(table)
+        matched = False
+        for uc in unique_constraints:
+            if uc.get("column_names") == req_cols and (not req_name or uc.get("name") == req_name):
+                matched = True
+                break
+        if not matched:
+            for idx in indexes:
+                if (
+                    bool(idx.get("unique"))
+                    and (idx.get("column_names") or []) == req_cols
+                    and (not req_name or idx.get("name") == req_name)
+                ):
+                    matched = True
+                    break
+        if not matched:
+            label = f" '{req_name}'" if req_name else ""
+            missing.append(f"unique constraint{label} on {table}({', '.join(req_cols)})")
+
+    # 6. CHECK constraints (matched by column + normalized value set)
+    for ck_req in spec.get("check_constraints", ()):
+        table = ck_req["table"]
+        if table not in tables:
+            continue
+        col = ck_req["column"]
+        allowed = tuple(ck_req["allowed_values"])
+        constraints = _inspect_check_constraints(engine, table)
+        if not any(_check_constraint_matches(c.get("sqltext", ""), col, allowed) for c in constraints):
+            missing.append(
+                f"check constraint on {table}.{col} IN {list(allowed)}"
+            )
+
     return missing
 
 
@@ -1594,12 +1919,19 @@ def adopt_existing(
                 continue
             if verify:
                 missing = _missing_objects(engine, migration.version)
+                data_issues = _missing_data_invariants(engine, migration.version)
             else:
                 missing = []
+                data_issues = []
             if missing:
                 raise PrerequisiteError(
                     f"Cannot adopt {migration.version}_{migration.name}; expected "
                     f"objects are missing ({missing}). Apply it explicitly instead."
+                )
+            if data_issues:
+                raise PrerequisiteError(
+                    f"Cannot adopt {migration.version}_{migration.name}; required "
+                    f"data/seed invariants failed ({data_issues})."
                 )
             to_adopt.append(migration)
 
@@ -1749,6 +2081,15 @@ def diagnose(
                         version,
                     )
                 )
+            data_issues = _missing_data_invariants(engine, version)
+            if data_issues:
+                issues.append(
+                    MigrationIssue(
+                        "data_invariant_failed",
+                        f"Recorded as {row['method']} but data invariants failed: {data_issues}.",
+                        version,
+                    )
+                )
 
     pending = [migration for migration in migrations if migration.version not in applied]
     if pending:
@@ -1827,6 +2168,11 @@ def reconcile(
             if missing:
                 raise PrerequisiteError(
                     f"Cannot record {record_version}; expected objects are missing ({missing})."
+                )
+            data_issues = _missing_data_invariants(engine, record_version)
+            if data_issues:
+                raise PrerequisiteError(
+                    f"Cannot record {record_version}; required data/seed invariants failed ({data_issues})."
                 )
             if row:
                 _finalize_record(engine, migration, method="reconciled")

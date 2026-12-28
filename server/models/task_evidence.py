@@ -19,7 +19,7 @@ class TaskEvidence(Base):
     collection_notes = Column(Text, nullable=True)
     collected_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     submitted_at = Column(DateTime(timezone=True), nullable=True)
-    status = Column(String(20), nullable=False, default="submitted")
+    status = Column(String(20), nullable=False, default="submitted", server_default="submitted")
     reviewed_by_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     reviewed_at = Column(DateTime(timezone=True), nullable=True)
     rejection_reason = Column(Text, nullable=True)

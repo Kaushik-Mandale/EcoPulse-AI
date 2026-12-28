@@ -197,7 +197,10 @@ def test_adopt_refuses_database_without_base_schema(engine):
 
 
 def test_adopt_records_existing_schema_without_ddl(engine):
+    from server.database.initialization import _ensure_initial_ward_registry
+
     Base.metadata.create_all(bind=engine)
+    _ensure_initial_ward_registry(engine)
     before = _tables(engine)
     assert BASE_SCHEMA_TABLES <= before
 
@@ -514,7 +517,10 @@ def test_reconcile_refuses_versions_without_verification_rules(engine, migration
 
 
 def test_cli_check_passes_on_a_clean_adopted_schema(engine):
+    from server.database.initialization import _ensure_initial_ward_registry
+
     Base.metadata.create_all(bind=engine)
+    _ensure_initial_ward_registry(engine)
     url = str(engine.url)
 
     assert migrate.main(["adopt", "--through", "013", "--yes", "--authorize-disposable-target",
@@ -704,4 +710,193 @@ def test_adopt_fails_when_registration_challenge_index_missing(engine):
     assert "index on" in str(excinfo.value).lower()
     assert "user_id" in str(excinfo.value)
     assert "006" not in [r["version"] for r in _history(engine)]
+
+
+# ---------------------------------------------------------------------------
+# Remediation regression tests (REM-1 through REM-10)
+# ---------------------------------------------------------------------------
+
+def test_007_data_invariant_rejects_inactive_user_with_active_status(engine):
+    Base.metadata.create_all(bind=engine)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO users (full_name, role, is_active, account_status, is_verified) "
+                "VALUES ('Inactive Test', 'citizen', 0, 'active', 1)"
+            )
+        )
+    with pytest.raises(PrerequisiteError, match="account_status"):
+        adopt_existing(engine, discover_migrations(), through_version="007")
+
+
+def test_007_data_invariant_rejects_verified_staff_without_verified_at(engine):
+    Base.metadata.create_all(bind=engine)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO users (full_name, role, is_active, account_status, is_verified, verified_at) "
+                "VALUES ('Unapproved Staff', 'driver', 1, 'active', 1, NULL)"
+            )
+        )
+    with pytest.raises(PrerequisiteError, match="verified_at"):
+        adopt_existing(engine, discover_migrations(), through_version="007")
+
+
+def test_011_data_invariant_rejects_missing_dhule_municipality(engine):
+    Base.metadata.create_all(bind=engine)
+    with pytest.raises(PrerequisiteError, match="DHULE"):
+        adopt_existing(engine, discover_migrations(), through_version="011")
+
+
+def test_011_data_invariant_rejects_missing_ward_seed_row(engine):
+    from server.database.initialization import _ensure_initial_ward_registry
+
+    Base.metadata.create_all(bind=engine)
+    _ensure_initial_ward_registry(engine)
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM wards WHERE ward_number = '19'"))
+    with pytest.raises(PrerequisiteError, match="19"):
+        adopt_existing(engine, discover_migrations(), through_version="011")
+
+
+def test_011_data_invariant_rejects_unbackfilled_matching_user_ward(engine):
+    from server.database.initialization import _ensure_initial_ward_registry
+
+    Base.metadata.create_all(bind=engine)
+    _ensure_initial_ward_registry(engine)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO users (full_name, role, ward, is_active, account_status, is_verified) "
+                "VALUES ('Unmapped Citizen', 'citizen', 'Ward 5', 1, 'active', 1)"
+            )
+        )
+    with pytest.raises(PrerequisiteError, match="ward_id is NULL"):
+        adopt_existing(engine, discover_migrations(), through_version="011")
+
+
+def test_008_check_constraint_sentinel_rejects_missing_check(engine):
+    from server.database.migrations_runner import _missing_objects
+
+    Base.metadata.create_all(bind=engine)
+    with engine.begin() as conn:
+        conn.execute(text("DROP TABLE task_evidence"))
+        conn.execute(
+            text(
+                "CREATE TABLE task_evidence ("
+                "id INTEGER PRIMARY KEY, "
+                "task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE RESTRICT, "
+                "complaint_id INTEGER NOT NULL REFERENCES complaints(id) ON DELETE RESTRICT, "
+                "driver_id INTEGER NOT NULL REFERENCES users(id), "
+                "before_image_ref VARCHAR(512), "
+                "after_image_ref VARCHAR(512) NOT NULL, "
+                "collection_notes TEXT, "
+                "collected_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                "submitted_at DATETIME, "
+                "status VARCHAR(20) NOT NULL DEFAULT 'submitted', "
+                "reviewed_by_id INTEGER REFERENCES users(id), "
+                "reviewed_at DATETIME, "
+                "rejection_reason TEXT, "
+                "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+            )
+        )
+        conn.execute(text("CREATE INDEX ix_task_evidence_task_id ON task_evidence(task_id)"))
+        conn.execute(text("CREATE INDEX ix_task_evidence_complaint_id ON task_evidence(complaint_id)"))
+        conn.execute(text("CREATE INDEX ix_task_evidence_driver_id ON task_evidence(driver_id)"))
+        conn.execute(text("CREATE INDEX ix_task_evidence_task_created ON task_evidence(task_id, created_at)"))
+    missing = _missing_objects(engine, "008")
+    assert any("check constraint" in item for item in missing)
+
+
+def test_012_unique_constraint_sentinel_rejects_missing_unique(engine):
+    from server.database.migrations_runner import _missing_objects
+
+    Base.metadata.create_all(bind=engine)
+    with engine.begin() as conn:
+        conn.execute(text("DROP TABLE event_reports"))
+        conn.execute(
+            text(
+                "CREATE TABLE event_reports ("
+                "id INTEGER PRIMARY KEY, "
+                "reference_id VARCHAR(32) NOT NULL, "
+                "source_message_id VARCHAR(100), "
+                "citizen_id INTEGER REFERENCES users(id) ON DELETE SET NULL, "
+                "whatsapp_citizen_id INTEGER NOT NULL REFERENCES whatsapp_citizens(id) ON DELETE RESTRICT, "
+                "category VARCHAR(80) NOT NULL, "
+                "event_date DATE NOT NULL, "
+                "event_time VARCHAR(8) NOT NULL, "
+                "location_address VARCHAR(512) NOT NULL, "
+                "latitude FLOAT, "
+                "longitude FLOAT, "
+                "status VARCHAR(20) NOT NULL DEFAULT 'submitted', "
+                "created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+            )
+        )
+        conn.execute(text("CREATE INDEX ix_event_reports_reference_id ON event_reports(reference_id)"))
+        conn.execute(text("CREATE INDEX ix_event_reports_citizen_id ON event_reports(citizen_id)"))
+        conn.execute(text("CREATE INDEX ix_event_reports_whatsapp_citizen_id ON event_reports(whatsapp_citizen_id)"))
+    missing = _missing_objects(engine, "012")
+    assert any("uq_event_reports_reference_id" in item for item in missing)
+    assert any("uq_event_reports_source_message_id" in item for item in missing)
+
+
+def test_reconcile_clear_refuses_when_ddl_present_even_if_data_invariant_fails(engine):
+    Base.metadata.create_all(bind=engine)
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO users (full_name, role, is_active, account_status, is_verified, verified_at) "
+                "VALUES ('Unapproved Staff', 'driver', 1, 'active', 1, NULL)"
+            )
+        )
+    _seed(engine, discover_migrations(), ["007"], method=APPLYING_METHOD)
+
+    with pytest.raises(PrerequisiteError, match="record it instead"):
+        reconcile(engine, clear_version="007")
+    with pytest.raises(PrerequisiteError, match="data/seed invariants"):
+        reconcile(engine, record_version="007")
+
+
+def test_cli_adopt_no_verify_requires_manual_review_reason(engine):
+    Base.metadata.create_all(bind=engine)
+    url = str(engine.url)
+    assert (
+        migrate.main(
+            [
+                "adopt", "--through", "007", "--no-verify", "--yes",
+                "--authorize-disposable-target", "DISPOSABLE", "--url", url,
+            ]
+        )
+        == 2
+    )
+    assert (
+        migrate.main(
+            [
+                "adopt", "--through", "007", "--no-verify",
+                "--manual-review-reason", "OPS-123",
+                "--yes", "--authorize-disposable-target", "DISPOSABLE", "--url", url,
+            ]
+        )
+        == 0
+    )
+
+
+def test_check_constraint_matcher_accepts_postgres_any_array_form():
+    from server.database.migrations_runner import _check_constraint_matches
+
+    pg_def = (
+        "CHECK (((status)::text = ANY ((ARRAY['submitted'::character varying, "
+        "'pending'::character varying, 'approved'::character varying, "
+        "'rejected'::character varying])::text[])))"
+    )
+    assert _check_constraint_matches(pg_def, "status", ("submitted", "pending", "approved", "rejected"))
+    assert not _check_constraint_matches(pg_def, "status", ("submitted", "pending", "approved"))
+
+
+def test_all_sentinels_pass_on_fresh_orm_schema(engine):
+    from server.database.migrations_runner import _missing_objects
+
+    Base.metadata.create_all(bind=engine)
+    for version in [f"{n:03d}" for n in range(1, 14)]:
+        assert _missing_objects(engine, version) == [], f"Sentinel {version} failed on fresh ORM schema"
 

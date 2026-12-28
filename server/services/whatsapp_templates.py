@@ -117,6 +117,31 @@ class WhatsAppTemplates:
                 "photo_received_ack": (
                     "📸 *फोटो प्राप्त झाला! / Photo received!* ✅"
                 ),
+                "waste_genuine_accepted": (
+                    "✅ *कचरा फोटो पडताळणी यशस्वी!* / *Waste Photo Verified!*\n\n"
+                    "आपला फोटो वैध कचरा तक्रारीसाठी स्वीकारला गेला आहे.\n"
+                    "कृपया पुढे कचऱ्याचे ठिकाण शेअर करा."
+                ),
+                "waste_duplicate_confirmed": (
+                    "ℹ️ *ही तक्रार आधीच नोंदवली गेली आहे.* / *Duplicate Complaint Detected*\n\n"
+                    "हा फोटो पूर्वीच्या तक्रार क्र. *#{ticket}* शी जुळतो.\n"
+                    "नवीन डुप्लिकेट तक्रार तयार केलेली नाही.\n"
+                    "जर हे वेगळे ठिकाण असेल, तर कृपया नवीन स्पष्ट फोटो पाठवा."
+                ),
+                "waste_not_waste_rejected": (
+                    "❌ *हा कचऱ्याचा फोटो नाही.* / *Not a Waste Photo*\n\n"
+                    "कृपया प्रत्यक्ष कचऱ्याचा, घाणीचा किंवा ओव्हरफ्लो झालेल्या कुंडीचा स्पष्ट फोटो पाठवा."
+                ),
+                "waste_poor_quality_resubmit": (
+                    "⚠️ *फोटो स्पष्ट नाही.* / *Clearer Photo Needed*\n\n"
+                    "हा फोटो अंधुक, खूप गडद किंवा अस्पष्ट आहे.\n"
+                    "कृपया चांगल्या प्रकाशात कचऱ्याचा स्पष्ट फोटो पुन्हा पाठवा."
+                ),
+                "waste_classifier_unavailable": (
+                    "⏳ *फोटो पडताळणी सेवा तात्पुरती उपलब्ध नाही.* / *Verification Temporarily Unavailable*\n\n"
+                    "आम्ही आत्ता आपल्या फोटोची पडताळणी करू शकलो नाही. "
+                    "कृपया थोड्या वेळाने फोटो पुन्हा पाठवा."
+                ),
                 "ask_location": (
                     "📍 Location Required / स्थान आवश्यक\n\n"
                     "कृपया खालील बटण दाबून कचऱ्याचे ठिकाण शेअर करा.\n"
@@ -339,6 +364,31 @@ class WhatsAppTemplates:
                 ),
                 "photo_received_ack": (
                     "📸 *Photo received! / फोटो प्राप्त झाला!* ✅"
+                ),
+                "waste_genuine_accepted": (
+                    "✅ *Waste Photo Verified!* / *कचरा फोटो पडताळणी यशस्वी!*\n\n"
+                    "Your photo has been accepted as a genuine waste report.\n"
+                    "Please share the waste location next."
+                ),
+                "waste_duplicate_confirmed": (
+                    "ℹ️ *Duplicate Complaint Detected* / *ही तक्रार आधीच नोंदवली गेली आहे.*\n\n"
+                    "This photo matches existing ticket *#{ticket}*.\n"
+                    "No duplicate complaint or driver task was created.\n"
+                    "If this is a different incident, please send a new clear photo."
+                ),
+                "waste_not_waste_rejected": (
+                    "❌ *Not a Waste Photo* / *हा कचऱ्याचा फोटो नाही.*\n\n"
+                    "Please send a clear photograph showing actual garbage, waste, or an overflowing bin."
+                ),
+                "waste_poor_quality_resubmit": (
+                    "⚠️ *Clearer Photo Needed* / *फोटो स्पष्ट नाही.*\n\n"
+                    "This image is blurry, too dark, or unclear to verify waste.\n"
+                    "Please capture and resend a clearer photo in good lighting."
+                ),
+                "waste_classifier_unavailable": (
+                    "⏳ *Verification Temporarily Unavailable* / *फोटो पडताळणी सेवा तात्पुरती उपलब्ध नाही.*\n\n"
+                    "We could not verify your photo right now. "
+                    "Please resend the photo shortly."
                 ),
                 "ask_location": (
                     "📍 Location Required / स्थान आवश्यक\n\n"

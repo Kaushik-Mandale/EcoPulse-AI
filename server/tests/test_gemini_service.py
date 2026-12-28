@@ -381,13 +381,16 @@ def test_active_workflows_bypass_gemini_entirely(db, auth_citizen, sent_messages
     assert gemini_called is False
     assert res_gen["status"] == "awaiting_general_complaint"
 
-    # 4. In AWAITING_EVENT_DATE state: sending date parses the date
+    # 4. In AWAITING_EVENT_DATE state: sending a valid future date parses the date
+    from datetime import datetime, timedelta, timezone
+
     auth_citizen.conversation_state = "AWAITING_EVENT_DATE"
     auth_citizen.pending_complaint_data = json.dumps({"category": "PUBLIC"})
     db.commit()
 
+    future_date = (datetime.now(timezone.utc).date() + timedelta(days=30)).strftime("%d/%m/%Y")
     res_evt = WhatsAppService.handle_incoming_message(
-        db, auth_citizen.phone_number, "text", text_body="25/12/2026"
+        db, auth_citizen.phone_number, "text", text_body=future_date
     )
     assert gemini_called is False
     assert res_evt["status"] == "awaiting_event_time"
