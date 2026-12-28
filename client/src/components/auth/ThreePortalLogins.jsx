@@ -26,7 +26,7 @@ const ThreePortalLogins = ({ onSuccess }) => {
         </div>
 
         <div className="mt-2 flex min-h-8 items-center justify-between gap-2 px-2 text-[11px] font-bold text-slate-500">
-          {activePortal === 'citizen' ? <span>Citizen services and complaint reporting</span> : activePortal === 'field' ? <span>Employee sign-in · destination follows verified account role</span> : <span>Administrator accounts require MFA</span>}
+          {activePortal === 'citizen' ? <span>Citizen services and complaint reporting</span> : activePortal === 'field' ? <span>Employee sign-in · destination follows verified account role</span> : <span>Authorized municipal administrator sign-in</span>}
           {activePortal === 'citizen' && <Link to="/signup" className="flex items-center gap-1 font-black text-[#005C2B] hover:underline"><UserPlus size={13}/>Create account</Link>}
         </div>
       </div>

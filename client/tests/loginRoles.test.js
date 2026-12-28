@@ -40,3 +40,12 @@ test('Citizen OTP login submits role citizen', () => {
   assert.match(citizenLoginSource, /loginWithOtp\(\{[^}]*role:\s*'citizen'/);
   assert.match(otpVerifySource, /role:\s*location\.state\?\.role \|\| 'citizen'/);
 });
+
+test('Municipal password login does not require MFA code or enrollment UI', () => {
+  assert.doesNotMatch(collectorLoginSource, /mfa_code/);
+  assert.doesNotMatch(collectorLoginSource, /Authenticator code/i);
+  assert.doesNotMatch(collectorLoginSource, /Set up authenticator/i);
+  assert.doesNotMatch(collectorLoginSource, /\/auth\/mfa\/enrollment\//);
+  assert.doesNotMatch(collectorLoginSource, /createMfaQrDataUrl/);
+  assert.doesNotMatch(threePortalsSource, /require MFA/i);
+});

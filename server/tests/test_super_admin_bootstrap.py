@@ -185,11 +185,11 @@ def test_first_login_requires_rotation_before_mfa_or_session(tmp_path):
             email="SUP04", password="OneTimeBootstrapPassword!9", role="admin",
         ))
     assert old_password.value.status_code == 401
-    with pytest.raises(HTTPException) as new_password:
-        AuthService.login_user(db, LoginRequest(
-            email="SUP04", password="RotatedSecurePassword!456", role="admin",
-        ))
-    assert new_password.value.status_code == 403  # MFA remains mandatory; no access token is issued.
+    new_password_login = AuthService.login_user(db, LoginRequest(
+        email="SUP04", password="RotatedSecurePassword!456", role="admin",
+    ))
+    assert new_password_login.access_token
+    assert new_password_login.user.is_super_admin is True
 
     db.refresh(account)
     assert account.must_change_password is False
@@ -244,9 +244,11 @@ def test_super_admin_first_login_rotates_password_then_enrolls_and_authenticates
     with pytest.raises(HTTPException) as old_password:
         AuthService.login_user(db, LoginRequest(email="SUP04", password=identity["password"], role="admin"))
     assert old_password.value.status_code == 401
-    with pytest.raises(HTTPException) as mfa_required:
-        AuthService.login_user(db, LoginRequest(email="SUP04", password=new_password, role="admin"))
-    assert mfa_required.value.status_code == 403
+    password_login = AuthService.login_user(
+        db, LoginRequest(email="SUP04", password=new_password, role="admin"),
+    )
+    assert password_login.access_token
+    assert password_login.user.is_super_admin is True
 
     # Missing Fernet configuration is reported as an actionable service error
     # and must not leave partially persisted enrollment state.
