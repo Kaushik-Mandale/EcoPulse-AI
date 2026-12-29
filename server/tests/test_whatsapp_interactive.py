@@ -310,7 +310,7 @@ def test_full_menu_button_sends_immediate_full_menu_with_quick_actions(db, auth_
     assert "1. 🗑️ Report Waste" in body_text
     assert "2. ⚠️ General Complaint" in body_text
     assert "3. 🚛 Garbage Vehicle Tracking" in body_text
-    assert "4. 🗓️ Collection Schedule" in body_text
+    assert "4. 🗓️ Event Planning" in body_text
     assert "5. 🪙 EcoWallet & Rewards" in body_text
     assert "6. 📋 My Complaints" in body_text
     assert "7. 🏆 Municipal Notices" in body_text
@@ -1466,7 +1466,7 @@ def test_open_full_menu_sends_immediate_full_menu_without_secondary_list_cta(db,
     assert "1. 🗑️ Report Waste" in body_text
     assert "2. ⚠️ General Complaint" in body_text
     assert "3. 🚛 Garbage Vehicle Tracking" in body_text
-    assert "4. 🗓️ Collection Schedule" in body_text
+    assert "4. 🗓️ Event Planning" in body_text
     assert "5. 🪙 EcoWallet & Rewards" in body_text
     assert "6. 📋 My Complaints" in body_text
     assert "7. 🏆 Municipal Notices" in body_text
@@ -1573,7 +1573,7 @@ def test_marathi_full_menu_localization_and_quick_action_buttons(db, auth_citize
     assert "1. 🗑️ कचरा नोंदवा / Report Waste" in body_text
     assert "2. ⚠️ सामान्य तक्रार / General Complaint" in body_text
     assert "3. 🚛 घंटागाडी ट्रॅकिंग / Garbage Vehicle Tracking" in body_text
-    assert "4. 🗓️ संकलन वेळापत्रक / Collection Schedule" in body_text
+    assert "4. 🗓️ कार्यक्रम नियोजन / Event Planning" in body_text
     assert "5. 🪙 इको-वॉलेट आणि रिवॉर्ड्स / EcoWallet & Rewards" in body_text
     assert "6. 📋 माझ्या तक्रारी / My Complaints" in body_text
     assert "7. 🏆 महापालिका सूचना / Municipal Notices" in body_text
@@ -1712,7 +1712,15 @@ def test_option_4_sends_published_event_flow_and_falls_back_when_unset(db, auth_
     assert params["flow_id"] == "1766727588136722"
     assert params["flow_message_version"] == "3"
     assert params["mode"] == "published"
-    assert params["flow_token"].startswith(f"evflow_{auth_citizen.id}_")
+    assert params["flow_token"].startswith(f"evflow_v1_{auth_citizen.id}_")
+
+    # Any new Flow ID uses evflow_v2_ token prefix for strict validation
+    monkeypatch.setattr(config, "WHATSAPP_EVENT_FLOW_ID", "NEW_FLOW_ID_PLACEHOLDER")
+    v2_res = WhatsAppService.handle_incoming_message(
+        db, auth_citizen.phone_number, "text", text_body="4"
+    )
+    assert v2_res["status"] == "event_flow_sent"
+    assert v2_res["flow_token"].startswith(f"evflow_v2_{auth_citizen.id}_")
 
     # Fallback when flow ID is empty
     monkeypatch.setattr(config, "WHATSAPP_EVENT_FLOW_ID", "")
@@ -1772,30 +1780,214 @@ def test_event_flow_submission_persists_deduplicates_and_validates(db, auth_citi
             "event_type": "Rally",
             "event_date": expected_date.strftime("%Y-%m-%d"),
             "start_time": "09:00",
+            "end_time": "11:00",
             "cleaning_required": "Invalid Option",
             "venue_address": "Dhule",
+            "google_maps_link": "https://maps.app.goo.gl/abc123",
         },
     )
     assert bad_cleaning["status"] == "event_flow_invalid"
     assert bad_cleaning["reason"] == "invalid_cleaning_required"
 
-    # Invalid Google Maps link scheme is rejected cleanly
-    bad_maps = WhatsAppService.handle_incoming_message(
+    # Missing Google Maps link is rejected with field-specific message
+    bad_missing_maps = WhatsAppService.handle_incoming_message(
         db,
         auth_citizen.phone_number,
         "interactive",
         text_body="flow_response",
-        message_id="wamid.flow.bad_maps",
+        message_id="wamid.flow.missing_maps",
         flow_response={
             "event_type": "Rally",
             "event_date": expected_date.strftime("%Y-%m-%d"),
             "start_time": "09:00",
+            "end_time": "11:00",
             "venue_address": "Dhule",
-            "google_maps_link": "javascript:alert(1)",
         },
     )
-    assert bad_maps["status"] == "event_flow_invalid"
-    assert bad_maps["reason"] == "invalid_maps_link"
+    assert bad_missing_maps["status"] == "event_flow_invalid"
+    assert bad_missing_maps["reason"] == "missing_required_fields"
+    assert "Google Maps Location Link" in bad_missing_maps["reply"]
+
+    # Invalid / non-Google Maps link is rejected cleanly
+    for bad_url in ("javascript:alert(1)", "https://example.com/map", "not-a-url"):
+        bad_maps = WhatsAppService.handle_incoming_message(
+            db,
+            auth_citizen.phone_number,
+            "interactive",
+            text_body="flow_response",
+            message_id=f"wamid.flow.bad_maps_{hash(bad_url)}",
+            flow_response={
+                "event_type": "Rally",
+                "event_date": expected_date.strftime("%Y-%m-%d"),
+                "start_time": "09:00",
+                "end_time": "11:00",
+                "venue_address": "Dhule",
+                "google_maps_link": bad_url,
+            },
+        )
+        assert bad_maps["status"] == "event_flow_invalid"
+        assert bad_maps["reason"] == "invalid_maps_link"
+
+    # Invalid time format & end_time <= start_time rejected cleanly
+    bad_time_fmt = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.bad_time_fmt",
+        flow_response={
+            "event_type": "Rally",
+            "event_date": expected_date.strftime("%Y-%m-%d"),
+            "start_time": "9:00 AM",
+            "end_time": "11:00",
+            "venue_address": "Dhule",
+            "google_maps_link": "https://maps.app.goo.gl/abc123",
+        },
+    )
+    assert bad_time_fmt["status"] == "event_flow_invalid"
+    assert bad_time_fmt["reason"] == "invalid_start_time"
+
+    bad_time_order = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.bad_time_order",
+        flow_response={
+            "event_type": "Rally",
+            "event_date": expected_date.strftime("%Y-%m-%d"),
+            "start_time": "15:00",
+            "end_time": "14:00",
+            "venue_address": "Dhule",
+            "google_maps_link": "https://maps.app.goo.gl/abc123",
+        },
+    )
+    assert bad_time_order["status"] == "event_flow_invalid"
+    assert bad_time_order["reason"] == "end_time_before_start_time"
+
+    # Nested DatePicker epoch-ms payload with screen-prefixed keys and cleaning slug succeeds
+    from datetime import datetime, timedelta, timezone
+    epoch_ms = int(datetime(expected_date.year, expected_date.month, expected_date.day, tzinfo=timezone.utc).timestamp() * 1000)
+    nested_res = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.nested_ok",
+        flow_response={
+            "data": {
+                "screen_0_event_type_0": "Festival",
+                "screen_0_event_date_1": str(epoch_ms),
+                "screen_0_start_time_2": "09:15",
+                "screen_0_end_time_3": "12:45",
+                "screen_0_cleaning_required_4": "both_before_after",
+                "screen_0_venue_address_5": "Deopur Ground, Dhule",
+                "screen_0_google_maps_link_6": "https://maps.app.goo.gl/xyz789",
+            }
+        },
+    )
+    assert nested_res["status"] == "event_flow_submitted"
+    nested_row = db.query(EventReport).filter(EventReport.source_message_id == "wamid.flow.nested_ok").one()
+    assert nested_row.event_date == expected_date
+    assert nested_row.event_time == "09:15"
+    assert "End: 12:45" in nested_row.location_address
+    assert "Cleaning: Both (Before & After)" in nested_row.location_address
+    assert "Maps: https://maps.app.goo.gl/xyz789" in nested_row.location_address
+
+    # Legacy Flow (evflow_v1_*) allows omitting Google Maps link
+    legacy_ok = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.legacy_no_maps",
+        flow_response={
+            "flow_token": f"evflow_v1_{auth_citizen.id}_deadbeef",
+            "event_type": "Rally",
+            "event_date": expected_date.strftime("%Y-%m-%d"),
+            "start_time": "09:00",
+            "end_time": "11:00",
+            "venue_address": "Dhule",
+        },
+    )
+    assert legacy_ok["status"] == "event_flow_submitted"
+
+    # New Flow (evflow_v2_*) rejects missing Google Maps link
+    v2_no_maps = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.v2_no_maps",
+        flow_response={
+            "flow_token": f"evflow_v2_{auth_citizen.id}_deadbeef",
+            "event_type": "Rally",
+            "event_date": expected_date.strftime("%Y-%m-%d"),
+            "start_time": "09:00",
+            "end_time": "11:00",
+            "venue_address": "Dhule",
+        },
+    )
+    assert v2_no_maps["status"] == "event_flow_invalid"
+    assert v2_no_maps["reason"] == "missing_required_fields"
+
+    # New Flow (evflow_v2_*) accepts valid Google Maps link
+    v2_ok = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.v2_ok",
+        flow_response={
+            "flow_token": f"evflow_v2_{auth_citizen.id}_deadbeef",
+            "event_type": "Rally",
+            "event_date": expected_date.strftime("%Y-%m-%d"),
+            "start_time": "09:00",
+            "end_time": "11:00",
+            "venue_address": "Dhule",
+            "google_maps_link": "https://maps.app.goo.gl/v2ok123",
+        },
+    )
+    assert v2_ok["status"] == "event_flow_submitted"
+
+    # Mismatched citizen ID or malformed flow_token must be rejected for both v1 and v2
+    wrong_cid = auth_citizen.id + 999
+    for bad_tok in (
+        f"evflow_v1_{wrong_cid}_deadbeef",
+        f"evflow_v2_{wrong_cid}_deadbeef",
+        "evflow_v1_notanumber_deadbeef",
+        "evflow_unknown_token",
+    ):
+        bad_tok_res = WhatsAppService.handle_incoming_message(
+            db,
+            auth_citizen.phone_number,
+            "interactive",
+            text_body="flow_response",
+            message_id=f"wamid.flow.bad_tok_{hash(bad_tok)}",
+            flow_response={
+                "flow_token": bad_tok,
+                "event_type": "Rally",
+                "event_date": expected_date.strftime("%Y-%m-%d"),
+                "start_time": "09:00",
+                "end_time": "11:00",
+                "venue_address": "Dhule",
+                "google_maps_link": "https://maps.app.goo.gl/v2ok123",
+            },
+        )
+        assert bad_tok_res["status"] == "event_flow_invalid"
+        assert bad_tok_res["reason"] == "invalid_flow_token"
+
+    # DatePicker epoch-ms boundary cases in IST (Asia/Kolkata):
+    # - IST local midnight (18:30Z of previous day) -> preserves intended IST date
+    # - UTC midnight (00:00Z) -> same date in IST (+05:30)
+    # - IST afternoon (08:30Z = 14:00 IST) -> same date
+    target_date = expected_date
+    ist_midnight_ms = int((datetime(target_date.year, target_date.month, target_date.day, 0, 0, tzinfo=timezone.utc) - timedelta(hours=5, minutes=30)).timestamp() * 1000)
+    utc_midnight_ms = int(datetime(target_date.year, target_date.month, target_date.day, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+    ist_afternoon_ms = int(datetime(target_date.year, target_date.month, target_date.day, 8, 30, tzinfo=timezone.utc).timestamp() * 1000)
+    assert WhatsAppService._parse_flow_date(ist_midnight_ms) == target_date
+    assert WhatsAppService._parse_flow_date(utc_midnight_ms) == target_date
+    assert WhatsAppService._parse_flow_date(ist_afternoon_ms) == target_date
 
     # Duplicate message_id replay is idempotent
     dup = WhatsAppService.handle_incoming_message(

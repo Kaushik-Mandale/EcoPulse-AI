@@ -101,7 +101,7 @@ class WhatsAppTemplates:
                     "1️⃣ 🗑️ *कचरा नोंदवा / Report Waste*\n"
                     "2️⃣ ⚠️ *सामान्य तक्रार / General Complaint*\n"
                     "3️⃣ 🚛 *घंटागाडी ट्रॅकिंग / Garbage Vehicle Tracking*\n"
-                    "4️⃣ 📅 *संकलन वेळापत्रक / Collection Schedule*\n"
+                    "4️⃣ 📅 *कार्यक्रम नियोजन / Event Planning*\n"
                     "5️⃣ 🪙 *इको-वॉलेट आणि रिवॉर्ड्स / EcoWallet & Rewards*\n"
                     "6️⃣ 📋 *माझ्या तक्रारी / My Complaints*\n"
                     "7️⃣ 📢 *महापालिका सूचना / Municipal Notices*\n"
@@ -148,8 +148,8 @@ class WhatsAppTemplates:
                     "शिल्लक गुण: *{coins} pts*."
                 ),
                 "event_flow_body": (
-                    "🗓️ *EcoPulse AI – कार्यक्रम नोंदणी (Event Registration)*\n\n"
-                    "खालील बटणावर टॅप करून अधिकृत कार्यक्रम नोंदणी फॉर्म उघडा."
+                    "🗓️ *EcoPulse AI – कार्यक्रम नियोजन (Event Planning)*\n\n"
+                    "खालील बटणावर टॅप करून अधिकृत कार्यक्रम नियोजन व नोंदणी फॉर्म उघडा."
                 ),
                 "event_flow_cta": "कार्यक्रम नोंदवा",
                 "event_flow_success": (
@@ -163,7 +163,7 @@ class WhatsAppTemplates:
                 ),
                 "event_flow_invalid": (
                     "⚠️ *अपूर्ण किंवा अवैध फॉर्म माहिती / Incomplete or Invalid Form*\n\n"
-                    "कृपया सर्व आवश्यक तपशील (प्रकार, भविष्यातील दिनांक, वेळ आणि स्थान) भरून फॉर्म पुन्हा सबमिट करा."
+                    "कृपया सर्व आवश्यक तपशील (प्रकार, भविष्यातील दिनांक, सुरुवातीची/समाप्तीची वेळ, ठिकाण आणि वैध Google Maps लिंक) भरून फॉर्म पुन्हा सबमिट करा."
                 ),
                 "event_flow_duplicate": (
                     "ℹ️ *ही नोंदणी आधीच प्राप्त झाली आहे / Submission Already Recorded*\n\n"
@@ -390,7 +390,7 @@ class WhatsAppTemplates:
                     "1️⃣ 🗑️ *Report Waste / कचरा नोंदवा*\n"
                     "2️⃣ ⚠️ *General Complaint / सामान्य तक्रार*\n"
                     "3️⃣ 🚛 *Garbage Vehicle Tracking / घंटागाडी ट्रॅकिंग*\n"
-                    "4️⃣ 📅 *Collection Schedule / संकलन वेळापत्रक*\n"
+                    "4️⃣ 📅 *Event Planning / कार्यक्रम नियोजन*\n"
                     "5️⃣ 🪙 *EcoWallet & Rewards / इको-वॉलेट आणि रिवॉर्ड्स*\n"
                     "6️⃣ 📋 *My Complaints / माझ्या तक्रारी*\n"
                     "7️⃣ 📢 *Municipal Notices / महापालिका सूचना*\n"
@@ -437,10 +437,10 @@ class WhatsAppTemplates:
                     "Total Balance: *{coins} pts*."
                 ),
                 "event_flow_body": (
-                    "🗓️ *EcoPulse AI – Event Registration*\n\n"
-                    "Tap the button below to open the official event registration form."
+                    "🗓️ *EcoPulse AI – Event Planning / कार्यक्रम नियोजन*\n\n"
+                    "Tap the button below to open the official event planning & registration form."
                 ),
-                "event_flow_cta": "Register Event",
+                "event_flow_cta": "Plan Event",
                 "event_flow_success": (
                     "✅ *Event Registration Received! / कार्यक्रम नोंदणी यशस्वी!*\n\n"
                     "🎫 *Reference ID:* #{reference_id}\n"
@@ -452,7 +452,7 @@ class WhatsAppTemplates:
                 ),
                 "event_flow_invalid": (
                     "⚠️ *Incomplete or Invalid Form / अपूर्ण किंवा अवैध फॉर्म माहिती*\n\n"
-                    "Please submit the form again with valid details (category, future date, time, and location)."
+                    "Please submit the form again with valid details (event type, future date, start/end time, venue address, and a valid Google Maps link)."
                 ),
                 "event_flow_duplicate": (
                     "ℹ️ *Submission Already Recorded / ही नोंदणी आधीच प्राप्त झाली आहे*\n\n"
