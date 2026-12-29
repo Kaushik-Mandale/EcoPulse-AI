@@ -1184,7 +1184,8 @@ class WhatsAppService:
         # Explicit backward-compatible version detection via citizen-bound flow_token.
         # Format: evflow_(v1|v2)_<citizen_id>_<hex>
         # - Valid evflow_v1_<citizen.id>_* (legacy Flow 1766727588136722): Maps link optional, legacy HH:MM supported.
-        # - Valid evflow_v2_<citizen.id>_*: requires all 6 split time fields + Maps link.
+        # - Valid evflow_v2_<citizen.id>_*: requires Maps link; accepts either all 6 split time fields
+        #   OR strict 24-hour HH:MM start_time/end_time. Partial split fields are rejected.
         # - Absent token: strict Maps link; accepts split fields (all 6) or legacy HH:MM if no split fields present.
         # - Mismatched citizen ID or malformed token: reject explicitly.
         token_pattern = re.compile(r"^evflow_(v1|v2)_(\d+)_[0-9a-f]{8,32}$")
@@ -1225,7 +1226,7 @@ class WhatsAppService:
         else:
             require_maps_link = True
 
-        use_split_time = is_explicit_v2 or has_any_split_time
+        use_split_time = has_any_split_time
 
         category = str(raw_category).strip()[:80]
         start_time = str(raw_start_time).strip()[:8]
