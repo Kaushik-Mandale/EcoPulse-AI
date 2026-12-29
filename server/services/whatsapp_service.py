@@ -862,6 +862,297 @@ class WhatsAppService:
         )
 
     @staticmethod
+    def build_flow_interactive(
+        body_text: str,
+        flow_id: str,
+        flow_cta: str,
+        flow_token: str,
+        mode: str = "published",
+        flow_action: str = "navigate",
+        screen: Optional[str] = None,
+        header_text: Optional[str] = None,
+        footer_text: Optional[str] = None,
+    ) -> dict:
+        """Build a Meta WhatsApp Cloud API interactive Flow message payload."""
+        parameters: dict = {
+            "flow_message_version": "3",
+            "flow_token": flow_token,
+            "flow_id": str(flow_id),
+            "flow_cta": (flow_cta or "Open")[:20],
+            "flow_action": flow_action if flow_action in {"navigate", "data_exchange"} else "navigate",
+        }
+        if mode in {"draft", "published"}:
+            parameters["mode"] = mode
+        if parameters["flow_action"] == "navigate" and screen:
+            parameters["flow_action_payload"] = {"screen": screen}
+
+        interactive: dict = {
+            "type": "flow",
+            "body": {"text": (body_text or "")[:1024]},
+            "action": {
+                "name": "flow",
+                "parameters": parameters,
+            },
+        }
+        if header_text:
+            interactive["header"] = {"type": "text", "text": header_text[:60]}
+        if footer_text:
+            interactive["footer"] = {"text": footer_text[:60]}
+        return interactive
+
+    @staticmethod
+    def send_meta_flow(
+        to_phone: str,
+        body_text: str,
+        flow_id: str,
+        flow_cta: str,
+        flow_token: str,
+        mode: str = "published",
+        flow_action: str = "navigate",
+        screen: Optional[str] = None,
+        header_text: Optional[str] = None,
+        footer_text: Optional[str] = None,
+        fallback_text: Optional[str] = None,
+    ) -> dict:
+        """Send a published Meta WhatsApp Flow message via the existing Cloud API helper."""
+        interactive = WhatsAppService.build_flow_interactive(
+            body_text=body_text,
+            flow_id=flow_id,
+            flow_cta=flow_cta,
+            flow_token=flow_token,
+            mode=mode,
+            flow_action=flow_action,
+            screen=screen,
+            header_text=header_text,
+            footer_text=footer_text,
+        )
+        return WhatsAppService.send_meta_whatsapp(
+            to_phone,
+            fallback_text or body_text,
+            interactive=interactive,
+        )
+
+    @staticmethod
+    def _extract_coords_from_maps_link(maps_url: str) -> tuple[Optional[float], Optional[float]]:
+        """Extract finite (lat, lng) coordinates from a Google Maps URL without network I/O."""
+        if not maps_url:
+            return None, None
+        parsed = urlsplit(maps_url)
+        if parsed.scheme.lower() not in {"http", "https"}:
+            return None, None
+        for pattern in (
+            r"@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)",
+            r"[?&](?:q|ll|destination)=(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)",
+        ):
+            match = re.search(pattern, maps_url)
+            if match:
+                try:
+                    lat_v, lng_v = float(match.group(1)), float(match.group(2))
+                    if math.isfinite(lat_v) and math.isfinite(lng_v) and -90.0 <= lat_v <= 90.0 and -180.0 <= lng_v <= 180.0:
+                        return lat_v, lng_v
+                except (TypeError, ValueError):
+                    return None, None
+        return None, None
+
+    @staticmethod
+    def handle_event_flow_submission(
+        db: Session,
+        citizen: WhatsAppCitizen,
+        flow_response: dict,
+        message_id: Optional[str] = None,
+        lang: str = "mr",
+        strings: Optional[dict] = None,
+    ) -> dict:
+        """Validate, deduplicate, and persist a completed Event Registration Flow submission.
+
+        Aligned to the visually verified published Flow
+        ``EcoPulse AI – Event Registration`` (Flow ID ``1766727588136722``):
+        1. Event Type
+        2. Event Date
+        3. Start Time
+        4. End Time
+        5. Cleaning Required (Before Event / After Event / Both (Before & After) / Not Required)
+        6. Venue Address
+        7. Optional Google Maps Link
+
+        Because raw JSON keys from Meta's asset export were not available,
+        each field checks its canonical snake_case key plus existing
+        ``event_reports`` aliases; confirm exact keys on the first live submission.
+        """
+        if strings is None:
+            all_texts = _build_texts()
+            strings = all_texts.get(lang, all_texts["mr"])
+
+        allowed_cleaning_options = {
+            "before event": "Before Event",
+            "after event": "After Event",
+            "both (before & after)": "Both (Before & After)",
+            "not required": "Not Required",
+        }
+
+        # Idempotency guard: replay of the same message_id returns existing record
+        if message_id:
+            existing_evt = db.query(EventReport).filter(
+                EventReport.source_message_id == message_id
+            ).first()
+            if existing_evt:
+                dup_reply = strings["event_flow_duplicate"].format(reference_id=existing_evt.reference_id)
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, dup_reply)
+                return {
+                    "status": "event_flow_duplicate",
+                    "reference_id": existing_evt.reference_id,
+                    "reply": dup_reply,
+                }
+
+        if not isinstance(flow_response, dict) or flow_response.get("_invalid"):
+            reply = strings["event_flow_invalid"]
+            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+            return {"status": "event_flow_invalid", "reply": reply}
+
+        raw_category = (
+            flow_response.get("event_type")
+            or flow_response.get("category")
+            or flow_response.get("event_category")
+            or ""
+        )
+        raw_date = (
+            flow_response.get("event_date")
+            or flow_response.get("date")
+            or ""
+        )
+        raw_start_time = (
+            flow_response.get("start_time")
+            or flow_response.get("event_time")
+            or flow_response.get("time")
+            or ""
+        )
+        raw_end_time = flow_response.get("end_time") or ""
+        raw_cleaning = flow_response.get("cleaning_required") or ""
+        raw_venue = (
+            flow_response.get("venue_address")
+            or flow_response.get("location_address")
+            or flow_response.get("location")
+            or flow_response.get("address")
+            or citizen.ward
+            or ""
+        )
+        raw_maps_link = (
+            flow_response.get("google_maps_link")
+            or flow_response.get("maps_link")
+            or flow_response.get("map_link")
+            or ""
+        )
+
+        category = str(raw_category).strip()[:80]
+        raw_date_str = str(raw_date).strip()
+        start_time = str(raw_start_time).strip()[:8]
+        end_time = str(raw_end_time).strip()[:8]
+        cleaning_raw = str(raw_cleaning).strip()
+        venue_address = str(raw_venue).strip()
+        maps_link = str(raw_maps_link).strip()
+
+        if not (category and raw_date_str and start_time and venue_address):
+            reply = strings["event_flow_invalid"]
+            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+            return {"status": "event_flow_invalid", "reply": reply, "reason": "missing_required_fields"}
+
+        cleaning_label = ""
+        if cleaning_raw:
+            cleaning_label = allowed_cleaning_options.get(cleaning_raw.casefold(), "")
+            if not cleaning_label:
+                reply = strings["event_flow_invalid"]
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                return {"status": "event_flow_invalid", "reply": reply, "reason": "invalid_cleaning_required"}
+
+        if maps_link and urlsplit(maps_link).scheme.lower() not in {"http", "https"}:
+            reply = strings["event_flow_invalid"]
+            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+            return {"status": "event_flow_invalid", "reply": reply, "reason": "invalid_maps_link"}
+
+        parsed_date = None
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+            try:
+                parsed_date = datetime.strptime(raw_date_str, fmt).date()
+                break
+            except (ValueError, TypeError):
+                continue
+
+        if parsed_date is None or parsed_date < datetime.now(timezone.utc).date():
+            reply = strings["event_flow_invalid"]
+            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+            return {"status": "event_flow_invalid", "reply": reply, "reason": "invalid_event_date"}
+
+        lat = flow_response.get("latitude")
+        lng = flow_response.get("longitude")
+        try:
+            lat_val = float(lat) if lat is not None and str(lat).strip() != "" else None
+            lng_val = float(lng) if lng is not None and str(lng).strip() != "" else None
+        except (ValueError, TypeError):
+            lat_val, lng_val = None, None
+        if (lat_val is None or lng_val is None) and maps_link:
+            lat_val, lng_val = WhatsAppService._extract_coords_from_maps_link(maps_link)
+
+        # Preserve End Time, Cleaning Required, and Maps Link in location_address
+        # without requiring any schema migration on event_reports.
+        address_parts = [venue_address]
+        if end_time:
+            address_parts.append(f"End: {end_time}")
+        if cleaning_label:
+            address_parts.append(f"Cleaning: {cleaning_label}")
+        if maps_link:
+            address_parts.append(f"Maps: {maps_link}")
+        location_address = " | ".join(address_parts)[:512]
+
+        ref_id = _generate_event_reference_id()
+        new_evt = EventReport(
+            reference_id=ref_id,
+            source_message_id=message_id,
+            citizen_id=citizen.user_id,
+            whatsapp_citizen_id=citizen.id,
+            category=category,
+            event_date=parsed_date,
+            event_time=start_time,
+            location_address=location_address,
+            latitude=lat_val,
+            longitude=lng_val,
+            status="submitted",
+        )
+        try:
+            db.add(new_evt)
+            citizen.conversation_state = "IDLE"
+            citizen.pending_complaint_data = None
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            existing_evt = db.query(EventReport).filter(
+                EventReport.source_message_id == message_id
+            ).first() if message_id else None
+            if existing_evt:
+                dup_reply = strings["event_flow_duplicate"].format(reference_id=existing_evt.reference_id)
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, dup_reply)
+                return {
+                    "status": "event_flow_duplicate",
+                    "reference_id": existing_evt.reference_id,
+                    "reply": dup_reply,
+                }
+            raise
+
+        time_display = f"{start_time} - {end_time}" if end_time else start_time
+        reply = strings["event_flow_success"].format(
+            reference_id=ref_id,
+            category=category,
+            event_date=parsed_date.isoformat(),
+            event_time=time_display,
+            location=location_address,
+        )
+        WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+        return {
+            "status": "event_flow_submitted",
+            "reference_id": ref_id,
+            "reply": reply,
+        }
+
+    @staticmethod
     def send_meta_interactive_buttons(
         to_phone: str,
         body_text: str,
@@ -1095,7 +1386,8 @@ class WhatsAppService:
         longitude: float = None,
         location_name: Optional[str] = None,
         location_address: Optional[str] = None,
-        message_id: str = None
+        message_id: str = None,
+        flow_response: Optional[dict] = None,
     ) -> dict:
         """
         Central message handling engine for WhatsApp.
@@ -1109,6 +1401,17 @@ class WhatsAppService:
         strings = all_texts.get(lang, all_texts["mr"])
         clean_text = (text_body or "").strip()
         media_url = (media_url or "").strip()
+
+        # Meta WhatsApp Flow completion (interactive.nfm_reply)
+        if flow_response is not None:
+            return WhatsAppService.handle_event_flow_submission(
+                db=db,
+                citizen=citizen,
+                flow_response=flow_response,
+                message_id=message_id,
+                lang=lang,
+                strings=strings,
+            )
 
         # Account lifecycle applies before VERIFY/LINK/legacy QR commands too.
         # Never let those pre-auth commands revive or operate a suspended/retired identity.
@@ -2026,6 +2329,11 @@ class WhatsAppService:
                             "complaint_id": new_complaint.id
                         })
 
+                    matched_ticket = (
+                        dup_result.matched_complaint.tracking_number
+                        if dup_result.matched_complaint is not None
+                        else None
+                    )
                     db.commit()
                     break
 
@@ -2051,12 +2359,29 @@ class WhatsAppService:
                     )
                     raise
 
-            reply = strings["report_success"].format(
-                ticket=ticket_num,
-                location=location_address,
-                driver=driver_display,
-                coins=citizen.eco_coins
-            )
+            if is_linked_duplicate and matched_ticket:
+                reply = strings["waste_duplicate_linked"].format(
+                    ticket=ticket_num,
+                    original_ticket=matched_ticket,
+                    location=location_address,
+                    driver=driver_display,
+                    coins=citizen.eco_coins,
+                )
+            elif dup_review_status == "needs_review" and matched_ticket:
+                reply = strings["waste_duplicate_review"].format(
+                    ticket=ticket_num,
+                    original_ticket=matched_ticket,
+                    location=location_address,
+                    driver=driver_display,
+                    coins=citizen.eco_coins,
+                )
+            else:
+                reply = strings["report_success"].format(
+                    ticket=ticket_num,
+                    location=location_address,
+                    driver=driver_display,
+                    coins=citizen.eco_coins,
+                )
             report_buttons = [
                 ("MENU_MY_COMPLAINTS", "माझ्या तक्रारी" if lang == "mr" else "My Complaints"),
                 ("MENU_MAIN", "मुख्य मेनू" if lang == "mr" else "Main Menu")
@@ -2350,13 +2675,40 @@ class WhatsAppService:
             WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply, interactive=interactive)
             return {"status": "truck_unavailable", "reply": reply}
 
-        # Option 4: Collection Schedule (stub — not yet available)
+        # Option 4: Collection Schedule menu slot -> Launch published Meta Flow
+        # "EcoPulse AI – Event Registration" (ID configured via WHATSAPP_EVENT_FLOW_ID).
         if clean_text in {"MENU_COLLECTION_SCHEDULE", "4"} or "schedule" in lowered or "वेळापत्रक" in lowered:
-            reply = strings["schedule_unavailable"]
-            btn = [("MENU_MAIN", "मुख्य मेनू" if lang == "mr" else "Main Menu")]
-            interactive = WhatsAppService.build_quick_buttons_interactive(reply, btn)
-            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply, interactive=interactive)
-            return {"status": "schedule_unavailable", "reply": reply}
+            flow_id = (getattr(config, "WHATSAPP_EVENT_FLOW_ID", "") or "").strip()
+            if not flow_id:
+                reply = strings["schedule_unavailable"]
+                btn = [("MENU_MAIN", "मुख्य मेनू" if lang == "mr" else "Main Menu")]
+                interactive = WhatsAppService.build_quick_buttons_interactive(reply, btn)
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply, interactive=interactive)
+                return {"status": "schedule_unavailable", "reply": reply}
+
+            flow_body = strings["event_flow_body"]
+            flow_cta = strings["event_flow_cta"]
+            flow_token = f"evflow_{citizen.id}_{secrets.token_hex(8)}"
+            citizen.conversation_state = "AWAITING_EVENT_FLOW"
+            citizen.pending_complaint_data = json.dumps({"flow": "event_flow", "flow_id": flow_id, "flow_token": flow_token})
+            db.commit()
+            WhatsAppService.send_meta_flow(
+                to_phone=citizen.phone_number,
+                body_text=flow_body,
+                flow_id=flow_id,
+                flow_cta=flow_cta,
+                flow_token=flow_token,
+                mode=getattr(config, "WHATSAPP_EVENT_FLOW_MODE", "published") or "published",
+                flow_action=getattr(config, "WHATSAPP_EVENT_FLOW_ACTION", "navigate") or "navigate",
+                screen=(getattr(config, "WHATSAPP_EVENT_FLOW_SCREEN", "") or None),
+                fallback_text=flow_body,
+            )
+            return {
+                "status": "event_flow_sent",
+                "flow_id": flow_id,
+                "flow_token": flow_token,
+                "reply": flow_body,
+            }
 
         # Option 5: Eco Wallet
         if clean_text in {"MENU_ECO_WALLET", "5"} or "wallet" in lowered or "coin" in lowered or "वॉलेट" in lowered:

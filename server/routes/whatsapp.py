@@ -200,6 +200,7 @@ async def receive_meta_webhook(request: Request, db: Session = Depends(get_db)):
                             )
 
                 media_id = ""
+                flow_response = None
                 if msg_type == "text":
                     text_content = msg.get("text", {}).get("body", "")
                 elif msg_type == "interactive":
@@ -210,6 +211,20 @@ async def receive_meta_webhook(request: Request, db: Session = Depends(get_db)):
                     elif "list_reply" in interactive:
                         lst = interactive.get("list_reply", {})
                         text_content = lst.get("id") or lst.get("title") or ""
+                    elif "nfm_reply" in interactive:
+                        nfm = interactive.get("nfm_reply", {})
+                        text_content = nfm.get("name") or nfm.get("body") or "flow_response"
+                        raw_response_json = nfm.get("response_json")
+                        if isinstance(raw_response_json, dict):
+                            flow_response = raw_response_json
+                        elif isinstance(raw_response_json, str) and raw_response_json.strip():
+                            try:
+                                parsed_flow = json.loads(raw_response_json)
+                                flow_response = parsed_flow if isinstance(parsed_flow, dict) else {"_invalid": True}
+                            except (ValueError, TypeError):
+                                flow_response = {"_invalid": True}
+                        else:
+                            flow_response = {"_invalid": True}
                 elif msg_type == "image":
                     image_obj = msg.get("image", {})
                     media_id = image_obj.get("id", "")
@@ -234,7 +249,8 @@ async def receive_meta_webhook(request: Request, db: Session = Depends(get_db)):
                         longitude=longitude,
                         location_name=location_name,
                         location_address=location_address,
-                        message_id=msg_id
+                        message_id=msg_id,
+                        flow_response=flow_response,
                     )
 
                     # Mark as COMPLETED upon successful processing

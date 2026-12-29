@@ -128,6 +128,47 @@ class WhatsAppTemplates:
                     "नवीन डुप्लिकेट तक्रार तयार केलेली नाही.\n"
                     "जर हे वेगळे ठिकाण असेल, तर कृपया नवीन स्पष्ट फोटो पाठवा."
                 ),
+                "waste_duplicate_linked": (
+                    "ℹ️ *डुप्लिकेट तक्रार नोंदवली / Duplicate Complaint Flagged*\n\n"
+                    "🎫 *संदर्भ क्र. / Ticket ID:* #{ticket}\n"
+                    "🔗 *मूळ तक्रार क्र. / Linked To:* #{original_ticket}\n"
+                    "📍 *स्थान:* {location}\n"
+                    "🚛 *नियुक्त वाहन:* {driver}\n\n"
+                    "हा फोटो पूर्वीच्या सक्रिय तक्रारीशी जुळला आहे. नवीन चालक कार्य (DriverTask) तयार केलेले नाही आणि "
+                    "डुप्लिकेट तक्रारीसाठी अतिरिक्त EcoCoins दिले जात नाहीत.\n"
+                    "शिल्लक गुण: *{coins} pts*."
+                ),
+                "waste_duplicate_review": (
+                    "ℹ️ *तक्रार पुनरावलोकनासाठी नोंदवली / Complaint Flagged for Review*\n\n"
+                    "🎫 *तक्रार क्र. / Ticket ID:* #{ticket}\n"
+                    "📍 *स्थान:* {location}\n"
+                    "🚛 *नियुक्त वाहन:* {driver}\n\n"
+                    "हा फोटो पूर्वीच्या तक्रार क्र. *#{original_ticket}* सारखा आहे. "
+                    "पडताळणी पूर्ण होईपर्यंत अतिरिक्त EcoCoins दिले जाणार नाहीत.\n"
+                    "शिल्लक गुण: *{coins} pts*."
+                ),
+                "event_flow_body": (
+                    "🗓️ *EcoPulse AI – कार्यक्रम नोंदणी (Event Registration)*\n\n"
+                    "खालील बटणावर टॅप करून अधिकृत कार्यक्रम नोंदणी फॉर्म उघडा."
+                ),
+                "event_flow_cta": "कार्यक्रम नोंदवा",
+                "event_flow_success": (
+                    "✅ *कार्यक्रम नोंदणी यशस्वी! / Event Registration Received!*\n\n"
+                    "🎫 *संदर्भ क्र. / Reference ID:* #{reference_id}\n"
+                    "📂 *प्रकार:* {category}\n"
+                    "📅 *दिनांक:* {event_date}\n"
+                    "⏰ *वेळ:* {event_time}\n"
+                    "📍 *स्थान:* {location}\n\n"
+                    "तुमची नोंदणी महानगरपालिकेच्या स्वच्छता पथकाकडे पाठवली आहे. धन्यवाद! 🌱"
+                ),
+                "event_flow_invalid": (
+                    "⚠️ *अपूर्ण किंवा अवैध फॉर्म माहिती / Incomplete or Invalid Form*\n\n"
+                    "कृपया सर्व आवश्यक तपशील (प्रकार, भविष्यातील दिनांक, वेळ आणि स्थान) भरून फॉर्म पुन्हा सबमिट करा."
+                ),
+                "event_flow_duplicate": (
+                    "ℹ️ *ही नोंदणी आधीच प्राप्त झाली आहे / Submission Already Recorded*\n\n"
+                    "संदर्भ क्र. *#{reference_id}* ची नोंद आधीच जतन केली आहे."
+                ),
                 "waste_not_waste_rejected": (
                     "❌ *हा कचऱ्याचा फोटो नाही.* / *Not a Waste Photo*\n\n"
                     "कृपया प्रत्यक्ष कचऱ्याचा, घाणीचा किंवा ओव्हरफ्लो झालेल्या कुंडीचा स्पष्ट फोटो पाठवा."
@@ -375,6 +416,47 @@ class WhatsAppTemplates:
                     "This photo matches existing ticket *#{ticket}*.\n"
                     "No duplicate complaint or driver task was created.\n"
                     "If this is a different incident, please send a new clear photo."
+                ),
+                "waste_duplicate_linked": (
+                    "ℹ️ *Duplicate Complaint Flagged* / *डुप्लिकेट तक्रार नोंदवली*\n\n"
+                    "🎫 *Ticket ID:* #{ticket}\n"
+                    "🔗 *Linked To:* #{original_ticket}\n"
+                    "📍 *Location:* {location}\n"
+                    "🚛 *Assigned Vehicle:* {driver}\n\n"
+                    "This photo matches an existing active complaint. No new driver task was created, "
+                    "and no duplicate EcoCoins were awarded.\n"
+                    "Total Balance: *{coins} pts*."
+                ),
+                "waste_duplicate_review": (
+                    "ℹ️ *Complaint Flagged for Review* / *तक्रार पुनरावलोकनासाठी नोंदवली*\n\n"
+                    "🎫 *Ticket ID:* #{ticket}\n"
+                    "📍 *Location:* {location}\n"
+                    "🚛 *Assigned Vehicle:* {driver}\n\n"
+                    "This photo is similar to existing ticket *#{original_ticket}*. "
+                    "It has been flagged for review and no duplicate EcoCoins were awarded pending verification.\n"
+                    "Total Balance: *{coins} pts*."
+                ),
+                "event_flow_body": (
+                    "🗓️ *EcoPulse AI – Event Registration*\n\n"
+                    "Tap the button below to open the official event registration form."
+                ),
+                "event_flow_cta": "Register Event",
+                "event_flow_success": (
+                    "✅ *Event Registration Received! / कार्यक्रम नोंदणी यशस्वी!*\n\n"
+                    "🎫 *Reference ID:* #{reference_id}\n"
+                    "📂 *Category:* {category}\n"
+                    "📅 *Date:* {event_date}\n"
+                    "⏰ *Time:* {event_time}\n"
+                    "📍 *Location:* {location}\n\n"
+                    "Your submission has been recorded for the municipal sanitation team. Thank you! 🌱"
+                ),
+                "event_flow_invalid": (
+                    "⚠️ *Incomplete or Invalid Form / अपूर्ण किंवा अवैध फॉर्म माहिती*\n\n"
+                    "Please submit the form again with valid details (category, future date, time, and location)."
+                ),
+                "event_flow_duplicate": (
+                    "ℹ️ *Submission Already Recorded / ही नोंदणी आधीच प्राप्त झाली आहे*\n\n"
+                    "Reference *#{reference_id}* is already saved."
                 ),
                 "waste_not_waste_rejected": (
                     "❌ *Not a Waste Photo* / *हा कचऱ्याचा फोटो नाही.*\n\n"

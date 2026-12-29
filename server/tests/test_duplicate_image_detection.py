@@ -620,3 +620,75 @@ def test_concurrent_phash_checks_collapse_onto_single_canonical(db, citizen, sen
 @pytest.mark.skip(reason="Interactive general-complaint ImageGuard path intentionally not ported to current main")
 def test_general_complaint_links_duplicate_without_driver_task():
     pass
+
+
+def test_cross_channel_citizen_portal_to_whatsapp_duplicate_detection(db, citizen, sent_messages):
+    """Citizen Portal base64 image populates hashes and detects identical/resized/compressed WhatsApp duplicates."""
+    import base64
+    from server.schemas.complaint import ComplaintCreate
+    from server.services.complaint_service import ComplaintService
+    from server.services.duplicate_image_service import compute_image_hashes
+
+    original_bytes = _make_test_image_bytes(pattern="A", size=(256, 256), fmt="JPEG", quality=92)
+    resized_bytes = _make_test_image_bytes(pattern="A", size=(128, 128), fmt="JPEG", quality=90)
+    compressed_bytes = _make_test_image_bytes(pattern="A", size=(256, 256), fmt="JPEG", quality=40)
+
+    b64_original = "data:image/jpeg;base64," + base64.b64encode(original_bytes).decode("ascii")
+    portal_resp = ComplaintService.create_complaint(
+        db,
+        ComplaintCreate(
+            location="Station Road, Dhule",
+            ward="Ward 12",
+            type="Mixed Municipal Waste",
+            description="Portal report with inline image",
+            image_url=b64_original,
+            latitude=20.9042,
+            longitude=74.7749,
+        ),
+    )
+    canonical = db.query(Complaint).filter(Complaint.tracking_number == portal_resp.id).one()
+    expected_sha, expected_phash = compute_image_hashes(original_bytes)
+    assert canonical.image_sha256 == expected_sha
+    assert canonical.image_phash == expected_phash
+    assert canonical.duplicate_of_complaint_id is None
+
+    # 1. Identical image via WhatsApp -> exact_sha256 linked duplicate, no +20 EcoCoins claim
+    res_exact = _submit_waste_with_hashes(
+        db, citizen,
+        sha256=expected_sha, phash=expected_phash,
+        lat=20.9042, lng=74.7749,
+        image_url="r2:complaints/cross_exact.jpg",
+    )
+    c_exact = db.query(Complaint).filter(Complaint.tracking_number == res_exact["ticket"]).one()
+    assert c_exact.duplicate_of_complaint_id == canonical.id
+    assert c_exact.duplicate_match_type == "exact_sha256"
+    assert c_exact.duplicate_review_status == "linked_duplicate"
+    assert "+20 EcoCoins" not in res_exact["reply"]
+
+    # 2. Resized image via WhatsApp -> probable_phash linked duplicate, no +20 EcoCoins claim
+    sha_r, phash_r = compute_image_hashes(resized_bytes)
+    res_resized = _submit_waste_with_hashes(
+        db, citizen,
+        sha256=sha_r, phash=phash_r,
+        lat=20.9042, lng=74.7749,
+        image_url="r2:complaints/cross_resized.jpg",
+    )
+    c_resized = db.query(Complaint).filter(Complaint.tracking_number == res_resized["ticket"]).one()
+    assert c_resized.duplicate_of_complaint_id == canonical.id
+    assert c_resized.duplicate_match_type == "probable_phash"
+    assert c_resized.duplicate_review_status == "linked_duplicate"
+    assert "+20 EcoCoins" not in res_resized["reply"]
+
+    # 3. Compressed image via WhatsApp -> probable_phash linked duplicate, no +20 EcoCoins claim
+    sha_c, phash_c = compute_image_hashes(compressed_bytes)
+    res_comp = _submit_waste_with_hashes(
+        db, citizen,
+        sha256=sha_c, phash=phash_c,
+        lat=20.9042, lng=74.7749,
+        image_url="r2:complaints/cross_compressed.jpg",
+    )
+    c_comp = db.query(Complaint).filter(Complaint.tracking_number == res_comp["ticket"]).one()
+    assert c_comp.duplicate_of_complaint_id == canonical.id
+    assert c_comp.duplicate_match_type == "probable_phash"
+    assert c_comp.duplicate_review_status == "linked_duplicate"
+    assert "+20 EcoCoins" not in res_comp["reply"]
