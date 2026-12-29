@@ -1936,13 +1936,13 @@ def test_event_flow_submission_persists_deduplicates_and_validates(db, auth_citi
     assert v2_no_maps["reason"] == "missing_required_fields"
     assert "Google Maps Location Link" in v2_no_maps["reply"]
 
-    # New Flow (evflow_v2_*) rejects missing split selectors even if legacy HH:MM is sent
-    v2_missing_split = WhatsAppService.handle_incoming_message(
+    # New Flow (evflow_v2_*) accepts strict 24-hour HH:MM start_time/end_time with valid Maps link
+    v2_hhmm_ok = WhatsAppService.handle_incoming_message(
         db,
         auth_citizen.phone_number,
         "interactive",
         text_body="flow_response",
-        message_id="wamid.flow.v2_missing_split",
+        message_id="wamid.flow.v2_hhmm_ok",
         flow_response={
             "flow_token": f"evflow_v2_{auth_citizen.id}_deadbeef",
             "event_type": "Rally",
@@ -1953,9 +1953,69 @@ def test_event_flow_submission_persists_deduplicates_and_validates(db, auth_citi
             "google_maps_link": "https://maps.app.goo.gl/v2ok123",
         },
     )
-    assert v2_missing_split["status"] == "event_flow_invalid"
-    assert v2_missing_split["reason"] == "missing_required_fields"
-    assert "Start Hour" in v2_missing_split["reply"]
+    assert v2_hhmm_ok["status"] == "event_flow_submitted"
+    v2_hhmm_row = db.query(EventReport).filter(EventReport.source_message_id == "wamid.flow.v2_hhmm_ok").one()
+    assert v2_hhmm_row.event_time == "09:00"
+    assert "End: 11:00" in v2_hhmm_row.location_address
+
+    # New Flow (evflow_v2_*) rejects partial split selectors
+    v2_partial_split = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.v2_partial_split",
+        flow_response={
+            "flow_token": f"evflow_v2_{auth_citizen.id}_deadbeef",
+            "event_type": "Rally",
+            "event_date": expected_date.strftime("%Y-%m-%d"),
+            "start_hour": "09",
+            "venue_address": "Dhule",
+            "google_maps_link": "https://maps.app.goo.gl/v2ok123",
+        },
+    )
+    assert v2_partial_split["status"] == "event_flow_invalid"
+    assert v2_partial_split["reason"] == "missing_required_fields"
+    assert "Start Minute" in v2_partial_split["reply"]
+
+    # New Flow (evflow_v2_*) rejects invalid HH:MM format and end_time <= start_time
+    v2_bad_hhmm = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.v2_bad_hhmm",
+        flow_response={
+            "flow_token": f"evflow_v2_{auth_citizen.id}_deadbeef",
+            "event_type": "Rally",
+            "event_date": expected_date.strftime("%Y-%m-%d"),
+            "start_time": "9:00 AM",
+            "end_time": "11:00",
+            "venue_address": "Dhule",
+            "google_maps_link": "https://maps.app.goo.gl/v2ok123",
+        },
+    )
+    assert v2_bad_hhmm["status"] == "event_flow_invalid"
+    assert v2_bad_hhmm["reason"] == "invalid_start_time"
+
+    v2_bad_hhmm_order = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.v2_bad_hhmm_order",
+        flow_response={
+            "flow_token": f"evflow_v2_{auth_citizen.id}_deadbeef",
+            "event_type": "Rally",
+            "event_date": expected_date.strftime("%Y-%m-%d"),
+            "start_time": "14:00",
+            "end_time": "13:00",
+            "venue_address": "Dhule",
+            "google_maps_link": "https://maps.app.goo.gl/v2ok123",
+        },
+    )
+    assert v2_bad_hhmm_order["status"] == "event_flow_invalid"
+    assert v2_bad_hhmm_order["reason"] == "end_time_before_start_time"
 
     # New Flow (evflow_v2_*) accepts valid split selectors + valid Google Maps link
     v2_ok = WhatsAppService.handle_incoming_message(
