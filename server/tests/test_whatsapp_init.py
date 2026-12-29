@@ -728,8 +728,7 @@ def test_language_button_not_sent_to_gemini(db, sent_messages):
 
 def test_full_menu_sends_all_eight_options(db, sent_messages):
     """
-    OPEN_FULL_MENU sends a single message containing all 8 numbered options
-    and the 3 primary quick action buttons.
+    OPEN_FULL_MENU sends a single interactive list message containing all 8 civic services.
     """
     citizen, user = _make_new_citizen(
         db, preferred_language="en", conversation_state="IDLE"
@@ -743,10 +742,21 @@ def test_full_menu_sends_all_eight_options(db, sent_messages):
         body = sent_messages[0]["message_text"]
         for i in range(1, 9):
             assert f"{i}." in body, f"Option {i} missing from full menu body"
-        button_ids = [b["reply"]["id"] for b in sent_messages[0]["interactive"]["action"]["buttons"]]
-        assert "REPORT_WASTE" in button_ids
-        assert "GENERAL_COMPLAINT" in button_ids
-        assert "OPEN_FULL_MENU" in button_ids
+        interactive = sent_messages[0]["interactive"]
+        assert interactive["type"] == "list"
+        rows = interactive["action"]["sections"][0]["rows"]
+        row_ids = [r["id"] for r in rows]
+        assert row_ids == [
+            "MENU_REPORT_WASTE",
+            "MENU_GENERAL_COMPLAINT",
+            "MENU_VEHICLE_TRACKING",
+            "MENU_COLLECTION_SCHEDULE",
+            "MENU_ECO_WALLET",
+            "MENU_MY_COMPLAINTS",
+            "MENU_NOTICES",
+            "MENU_HELP_LANG",
+        ]
+        assert "OPEN_FULL_MENU" not in row_ids
     finally:
         _cleanup(db, citizen, user)
 
