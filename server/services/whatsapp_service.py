@@ -599,7 +599,7 @@ class WhatsAppService:
             {
                 "id": "MENU_COLLECTION_SCHEDULE",
                 "title": "📅 वेळापत्रक / Schedule",
-                "description": "संकलन वेळापत्रक / Collection schedule"
+                "description": "वेळापत्रक व कार्यक्रम नोंदणी / Schedule & Event Reg."
             },
             {
                 "id": "MENU_ECO_WALLET",
@@ -1665,14 +1665,14 @@ class WhatsAppService:
                 db.commit()
 
             full_menu_text = WhatsAppService.build_full_menu_text(citizen, db, lang=lang)
-            interactive_btns = WhatsAppService.build_primary_buttons_interactive(
+            full_menu_list = WhatsAppService.build_main_menu_interactive(
                 lang=lang,
-                body_text=full_menu_text
+                greeting_text=full_menu_text,
             )
             WhatsAppService.send_meta_whatsapp(
                 citizen.phone_number,
                 message_text=full_menu_text,
-                interactive=interactive_btns
+                interactive=full_menu_list,
             )
             return {"status": "full_menu_presented", "reply": full_menu_text}
 
@@ -2536,14 +2536,14 @@ class WhatsAppService:
 
                 if ai_res.intent == "OPEN_MENU":
                     full_menu_text = WhatsAppService.build_full_menu_text(citizen, db, lang=lang)
-                    interactive_btns = WhatsAppService.build_primary_buttons_interactive(
+                    full_menu_list = WhatsAppService.build_main_menu_interactive(
                         lang=lang,
-                        body_text=full_menu_text
+                        greeting_text=full_menu_text,
                     )
                     WhatsAppService.send_meta_whatsapp(
                         citizen.phone_number,
                         message_text=full_menu_text,
-                        interactive=interactive_btns
+                        interactive=full_menu_list,
                     )
                     return {"status": "full_menu_presented", "reply": full_menu_text, "ai_classified": True, "intent": "OPEN_MENU"}
 

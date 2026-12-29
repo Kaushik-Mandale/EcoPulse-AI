@@ -274,9 +274,8 @@ def test_greeting_sends_chat_menu_and_quick_actions(db, auth_citizen, sent_messa
 
 def test_full_menu_button_sends_immediate_full_menu_with_quick_actions(db, auth_citizen, sent_messages):
     """
-    Clicking MENU_FULL_MENU immediately sends the complete 8-option numbered menu in one message
-    accompanied by the 3 primary quick action reply buttons.
-    It does NOT send an intermediate list or a secondary 'Menu उघडा' CTA.
+    Clicking MENU_FULL_MENU opens the interactive 8-service list menu
+    (distinct from the 3-button welcome/main-menu reply buttons).
     """
     result = WhatsAppService.handle_incoming_message(
         db, auth_citizen.phone_number, "interactive", text_body="MENU_FULL_MENU"
@@ -286,18 +285,28 @@ def test_full_menu_button_sends_immediate_full_menu_with_quick_actions(db, auth_
     assert len(sent_messages) == 1
     msg = sent_messages[0]
     interactive = msg["interactive"]
-    assert interactive["type"] == "button"
-    assert len(interactive["action"]["buttons"]) == 3
+    assert interactive["type"] == "list"
+    rows = interactive["action"]["sections"][0]["rows"]
+    assert len(rows) == 8
 
-    button_ids = [b["reply"]["id"] for b in interactive["action"]["buttons"]]
-    assert "REPORT_WASTE" in button_ids
-    assert "GENERAL_COMPLAINT" in button_ids
-    assert "OPEN_FULL_MENU" in button_ids
+    row_ids = [r["id"] for r in rows]
+    assert row_ids == [
+        "MENU_REPORT_WASTE",
+        "MENU_GENERAL_COMPLAINT",
+        "MENU_VEHICLE_TRACKING",
+        "MENU_COLLECTION_SCHEDULE",
+        "MENU_ECO_WALLET",
+        "MENU_MY_COMPLAINTS",
+        "MENU_NOTICES",
+        "MENU_HELP_LANG",
+    ]
+    assert "OPEN_FULL_MENU" not in row_ids
+    for r in rows:
+        assert len(r["title"]) <= 24
+        assert len(r["description"]) <= 72
 
     body_text = interactive["body"]["text"]
     assert "EcoPulse AI — Municipal Services" in body_text
-    assert "नमस्कार! 👋" in body_text or "Hello" in body_text
-    assert "EcoCoin Balance:" in body_text
     assert "1. 🗑️ Report Waste" in body_text
     assert "2. ⚠️ General Complaint" in body_text
     assert "3. 🚛 Garbage Vehicle Tracking" in body_text
@@ -306,7 +315,6 @@ def test_full_menu_button_sends_immediate_full_menu_with_quick_actions(db, auth_
     assert "6. 📋 My Complaints" in body_text
     assert "7. 🏆 Municipal Notices" in body_text
     assert "8. ❓ Help & Language" in body_text
-    assert "Quick actions / झटपट सेवा" in body_text
 
 
 def test_invalid_selection_handled(db, auth_citizen):
@@ -1436,24 +1444,22 @@ def test_normalized_greetings_use_consistent_welcome_handler(db, auth_citizen, s
 
 def test_open_full_menu_sends_immediate_full_menu_without_secondary_list_cta(db, auth_citizen, sent_messages):
     """
-    Selecting OPEN_FULL_MENU sends the complete 8-option numbered menu in one message directly.
-    It does NOT send an intermediate list or a secondary 'Menu उघडा' CTA.
-    Accompanied by the 3 primary quick action reply buttons.
+    Selecting OPEN_FULL_MENU opens the dedicated Meta interactive list containing all
+    8 civic services instead of re-sending the welcome message with the same 3 buttons.
     """
     res = WhatsAppService.handle_incoming_message(
         db, auth_citizen.phone_number, "interactive", text_body="OPEN_FULL_MENU"
     )
     assert res["status"] == "full_menu_presented"
-    # Exactly one message sent
     assert len(sent_messages) == 1
     interactive = sent_messages[0]["interactive"]
-    assert interactive["type"] == "button"
-    assert len(interactive["action"]["buttons"]) == 3
-
-    button_ids = [b["reply"]["id"] for b in interactive["action"]["buttons"]]
-    assert "REPORT_WASTE" in button_ids
-    assert "GENERAL_COMPLAINT" in button_ids
-    assert "OPEN_FULL_MENU" in button_ids
+    assert interactive["type"] == "list"
+    rows = interactive["action"]["sections"][0]["rows"]
+    assert len(rows) == 8
+    row_ids = [r["id"] for r in rows]
+    assert "OPEN_FULL_MENU" not in row_ids
+    assert "MENU_REPORT_WASTE" in row_ids
+    assert "MENU_COLLECTION_SCHEDULE" in row_ids
 
     body_text = interactive["body"]["text"]
     assert "EcoPulse AI — Municipal Services" in body_text
@@ -1465,13 +1471,11 @@ def test_open_full_menu_sends_immediate_full_menu_without_secondary_list_cta(db,
     assert "6. 📋 My Complaints" in body_text
     assert "7. 🏆 Municipal Notices" in body_text
     assert "8. ❓ Help & Language" in body_text
-    assert "Quick actions / झटपट सेवा" in body_text
-    assert "मेनू उघडा" not in str(interactive)
 
 
 def test_repeated_open_full_menu_clicks_prevent_recursion_and_duplicates(db, auth_citizen, sent_messages):
     """
-    Repeated clicks on OPEN_FULL_MENU send exactly one message per invocation.
+    Repeated clicks on OPEN_FULL_MENU send exactly one interactive list message per invocation.
     Never produces recursive handlers or duplicate messages.
     """
     # First click
@@ -1480,6 +1484,7 @@ def test_repeated_open_full_menu_clicks_prevent_recursion_and_duplicates(db, aut
     )
     assert res1["status"] == "full_menu_presented"
     assert len(sent_messages) == 1
+    assert sent_messages[0]["interactive"]["type"] == "list"
 
     # Second click
     sent_messages.clear()
@@ -1488,7 +1493,29 @@ def test_repeated_open_full_menu_clicks_prevent_recursion_and_duplicates(db, aut
     )
     assert res2["status"] == "full_menu_presented"
     assert len(sent_messages) == 1
-    assert sent_messages[0]["interactive"]["type"] == "button"
+    assert sent_messages[0]["interactive"]["type"] == "list"
+
+
+@pytest.mark.parametrize("callback_id,expected_status", [
+    ("MENU_REPORT_WASTE", "awaiting_photo"),
+    ("MENU_GENERAL_COMPLAINT", "awaiting_general_complaint"),
+    ("MENU_VEHICLE_TRACKING", "truck_unavailable"),
+    ("MENU_COLLECTION_SCHEDULE", "event_flow_sent"),
+    ("MENU_ECO_WALLET", "wallet_info"),
+    ("MENU_MY_COMPLAINTS", "track_complaints"),
+    ("MENU_NOTICES", "notices_unavailable"),
+    ("MENU_HELP_LANG", "help"),
+])
+def test_all_eight_full_menu_list_callbacks_route_to_handlers(
+    db, auth_citizen, sent_messages, callback_id, expected_status
+):
+    auth_citizen.conversation_state = "IDLE"
+    db.commit()
+    res = WhatsAppService.handle_incoming_message(
+        db, auth_citizen.phone_number, "interactive", text_body=callback_id
+    )
+    assert res["status"] == expected_status
+    assert len(sent_messages) == 1
 
 
 @pytest.mark.parametrize("option_num,expected_status", [
@@ -1519,7 +1546,7 @@ def test_all_eight_numbered_replies_route_to_intended_workflows(db, auth_citizen
 def test_marathi_full_menu_localization_and_quick_action_buttons(db, auth_citizen, sent_messages):
     """
     When Marathi preferred language is set, OPEN_FULL_MENU delivers bilingual Marathi-first
-    heading, greeting, all 8 numbered services, and localized Marathi button titles.
+    heading, greeting, all 8 numbered services, and the localized interactive list menu.
     """
     auth_citizen.preferred_language = "mr"
     auth_citizen.conversation_state = "IDLE"
@@ -1531,15 +1558,14 @@ def test_marathi_full_menu_localization_and_quick_action_buttons(db, auth_citize
     assert res["status"] == "full_menu_presented"
     assert len(sent_messages) == 1
     interactive = sent_messages[0]["interactive"]
-    assert interactive["type"] == "button"
-
-    # Button titles in Marathi ≤ 20 chars
-    button_titles = [b["reply"]["title"] for b in interactive["action"]["buttons"]]
-    assert any("कचरा" in t for t in button_titles)
-    assert any("तक्रार" in t for t in button_titles)
-    assert any("मेनू" in t for t in button_titles)
-    for t in button_titles:
-        assert len(t) <= 20
+    assert interactive["type"] == "list"
+    assert len(interactive["action"]["button"]) <= 20
+    assert interactive["action"]["button"] == "मेनू उघडा"
+    rows = interactive["action"]["sections"][0]["rows"]
+    assert len(rows) == 8
+    for r in rows:
+        assert len(r["title"]) <= 24
+        assert len(r["description"]) <= 72
 
     body_text = interactive["body"]["text"]
     assert "EcoPulse AI — नागरी सेवा" in body_text
@@ -1552,7 +1578,6 @@ def test_marathi_full_menu_localization_and_quick_action_buttons(db, auth_citize
     assert "6. 📋 माझ्या तक्रारी / My Complaints" in body_text
     assert "7. 🏆 महापालिका सूचना / Municipal Notices" in body_text
     assert "8. ❓ मदत आणि भाषा / Help & Language" in body_text
-    assert "Quick actions / झटपट सेवा" in body_text
 
 
 def test_greeting_sends_approved_municipal_template_with_all_services(db, auth_citizen, sent_messages):
