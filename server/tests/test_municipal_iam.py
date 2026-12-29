@@ -478,6 +478,84 @@ def test_super_admin_and_municipal_login_without_mfa_preserve_security_checks(ia
     assert inactive.status_code == 403
 
 
+def test_login_session_persists_to_me_and_dashboard_across_roles_with_optional_mfa(iam_context):
+    db, create_user, _ = iam_context
+    super_admin = create_user("admin", is_super_admin=True)
+    collector = create_user("collector")
+    driver = create_user("driver")
+    citizen = create_user("citizen")
+    db.commit()
+
+    # Super Admin / Admin without MFA: login -> /me -> Admin metrics
+    admin_login = client.post(
+        "/api/auth/login",
+        json={"email": super_admin.employee_id, "password": "ValidPassword123!", "role": "admin"},
+    )
+    assert admin_login.status_code == 200
+    pre_mfa_headers = {"Authorization": f"Bearer {admin_login.json()['access_token']}"}
+    admin_me = client.get("/api/auth/me", headers=pre_mfa_headers)
+    assert admin_me.status_code == 200
+    assert admin_me.json()["id"] == super_admin.id
+    assert admin_me.json()["role"] == "admin"
+    assert admin_me.json()["is_super_admin"] is True
+    assert admin_me.json()["mfa_enabled"] is False
+    admin_metrics = client.get("/api/admin/metrics", headers=pre_mfa_headers)
+    assert admin_metrics.status_code == 200
+
+    # Collector without MFA: login -> /me
+    collector_login = client.post(
+        "/api/auth/login",
+        json={"email": collector.employee_id, "password": "ValidPassword123!", "role": "collector"},
+    )
+    assert collector_login.status_code == 200
+    collector_headers = {"Authorization": f"Bearer {collector_login.json()['access_token']}"}
+    collector_me = client.get("/api/auth/me", headers=collector_headers)
+    assert collector_me.status_code == 200
+    assert collector_me.json()["role"] == "collector"
+
+    # Once MFA is enrolled, stale pre-MFA token (mfa=False) is rejected; post-MFA token succeeds.
+    prepare_admin_mfa(super_admin)
+    db.commit()
+    assert client.get("/api/auth/me", headers=pre_mfa_headers).status_code == 401
+    code = _totp_code(TEST_TOTP_SECRET, int(time.time() // 30))
+    mfa_login = client.post(
+        "/api/auth/login",
+        json={
+            "email": super_admin.employee_id,
+            "password": "ValidPassword123!",
+            "role": "admin",
+            "mfa_code": code,
+        },
+    )
+    assert mfa_login.status_code == 200
+    post_mfa_headers = {"Authorization": f"Bearer {mfa_login.json()['access_token']}"}
+    assert client.get("/api/auth/me", headers=post_mfa_headers).status_code == 200
+
+    # Driver: login -> /me -> denied admin metrics
+    driver_login = client.post(
+        "/api/auth/login",
+        json={"email": driver.employee_id, "password": "ValidPassword123!", "role": "driver"},
+    )
+    assert driver_login.status_code == 200
+    driver_headers = {"Authorization": f"Bearer {driver_login.json()['access_token']}"}
+    driver_me = client.get("/api/auth/me", headers=driver_headers)
+    assert driver_me.status_code == 200
+    assert driver_me.json()["role"] == "driver"
+    assert client.get("/api/admin/metrics", headers=driver_headers).status_code == 403
+
+    # Citizen: login -> /me -> denied admin metrics
+    citizen_login = client.post(
+        "/api/auth/login",
+        json={"email": citizen.email, "password": "ValidPassword123!", "role": "citizen"},
+    )
+    assert citizen_login.status_code == 200
+    citizen_headers = {"Authorization": f"Bearer {citizen_login.json()['access_token']}"}
+    citizen_me = client.get("/api/auth/me", headers=citizen_headers)
+    assert citizen_me.status_code == 200
+    assert citizen_me.json()["role"] == "citizen"
+    assert client.get("/api/admin/metrics", headers=citizen_headers).status_code == 403
+
+
 def test_collector_and_administrator_login_preserve_stored_roles(iam_context):
     db, create_user, _ = iam_context
     collector = create_user("collector")
