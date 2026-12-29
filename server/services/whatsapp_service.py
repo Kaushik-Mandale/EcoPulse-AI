@@ -984,6 +984,34 @@ class WhatsAppService:
         return False
 
     @staticmethod
+    def _convert_12h_to_24h(hour_raw: str, minute_raw: str, period_raw: str) -> tuple[Optional[str], Optional[str]]:
+        """Convert split 12-hour selector values into strict 24-hour ``HH:MM``.
+
+        Allowed values:
+        - hour: ``01``..``12`` (or ``1``..``12`` normalized? strict ``01``..``12`` matching dropdown IDs)
+        - minute: ``00``, ``15``, ``30``, ``45``
+        - period: ``AM``, ``PM`` (case-insensitive)
+        """
+        hour_str = str(hour_raw or "").strip()
+        minute_str = str(minute_raw or "").strip()
+        period_str = str(period_raw or "").strip().upper()
+
+        if hour_str not in {f"{h:02d}" for h in range(1, 13)}:
+            return None, "invalid_hour"
+        if minute_str not in {"00", "15", "30", "45"}:
+            return None, "invalid_minute"
+        if period_str not in {"AM", "PM"}:
+            return None, "invalid_period"
+
+        hour_12 = int(hour_str)
+        if period_str == "AM":
+            hour_24 = 0 if hour_12 == 12 else hour_12
+        else:
+            hour_24 = 12 if hour_12 == 12 else hour_12 + 12
+
+        return f"{hour_24:02d}:{minute_str}", None
+
+    @staticmethod
     def _parse_hhmm_minutes(raw_time: str) -> Optional[int]:
         """Parse a strict 24-hour HH:MM time string into minutes since midnight."""
         if not raw_time:
@@ -1129,6 +1157,19 @@ class WhatsAppService:
         raw_date = _pick("event_date", "date")
         raw_start_time = _pick("start_time", "event_time", "time", "from_time")
         raw_end_time = _pick("end_time", "to_time")
+        raw_start_hour = _pick("start_hour")
+        raw_start_minute = _pick("start_minute")
+        raw_start_period = _pick("start_period")
+        raw_end_hour = _pick("end_hour")
+        raw_end_minute = _pick("end_minute")
+        raw_end_period = _pick("end_period")
+        has_any_split_time = any(
+            str(v).strip() != ""
+            for v in (
+                raw_start_hour, raw_start_minute, raw_start_period,
+                raw_end_hour, raw_end_minute, raw_end_period,
+            )
+        )
         raw_cleaning = _pick("cleaning_required", "cleaning", "cleaning_requirement")
         raw_venue = _pick("venue_address", "location_address", "location", "address", "venue")
         raw_maps_link = _pick(
@@ -1142,8 +1183,9 @@ class WhatsAppService:
 
         # Explicit backward-compatible version detection via citizen-bound flow_token.
         # Format: evflow_(v1|v2)_<citizen_id>_<hex>
-        # - Valid evflow_v1_<citizen.id>_* (legacy Flow 1766727588136722): Maps link optional.
-        # - Valid evflow_v2_<citizen.id>_* or absent token: strict v2 rules (fail closed).
+        # - Valid evflow_v1_<citizen.id>_* (legacy Flow 1766727588136722): Maps link optional, legacy HH:MM supported.
+        # - Valid evflow_v2_<citizen.id>_*: requires all 6 split time fields + Maps link.
+        # - Absent token: strict Maps link; accepts split fields (all 6) or legacy HH:MM if no split fields present.
         # - Mismatched citizen ID or malformed token: reject explicitly.
         token_pattern = re.compile(r"^evflow_(v1|v2)_(\d+)_[0-9a-f]{8,32}$")
         submitted_token = str(data.get("flow_token") or flow_response.get("flow_token") or "").strip()
@@ -1158,6 +1200,7 @@ class WhatsAppService:
             except (ValueError, TypeError):
                 pass
 
+        is_explicit_v2 = False
         if submitted_token:
             match = token_pattern.fullmatch(submitted_token)
             if not match or int(match.group(2)) != int(citizen.id):
@@ -1166,7 +1209,8 @@ class WhatsAppService:
                     "Invalid or expired Event Planning session. Please open Event Planning from the menu and submit again.",
                     "अवैध किंवा कालबाह्य सत्र. कृपया मेनूमधून 'कार्यक्रम नियोजन' पुन्हा उघडून सबमिट करा.",
                 )
-            require_maps_link = match.group(1) == "v2"
+            is_explicit_v2 = match.group(1) == "v2"
+            require_maps_link = is_explicit_v2
         elif pending_token:
             pending_match = token_pattern.fullmatch(pending_token)
             if (
@@ -1181,6 +1225,8 @@ class WhatsAppService:
         else:
             require_maps_link = True
 
+        use_split_time = is_explicit_v2 or has_any_split_time
+
         category = str(raw_category).strip()[:80]
         start_time = str(raw_start_time).strip()[:8]
         end_time = str(raw_end_time).strip()[:8]
@@ -1193,10 +1239,24 @@ class WhatsAppService:
             missing_fields.append(("Event Type", "कार्यक्रमाचा प्रकार"))
         if raw_date == "" or raw_date is None:
             missing_fields.append(("Event Date", "कार्यक्रमाचा दिनांक"))
-        if not start_time:
-            missing_fields.append(("Start Time", "सुरुवातीची वेळ"))
-        if not end_time:
-            missing_fields.append(("End Time", "समाप्तीची वेळ"))
+        if use_split_time:
+            if not str(raw_start_hour).strip():
+                missing_fields.append(("Start Hour", "सुरुवातीचा तास"))
+            if not str(raw_start_minute).strip():
+                missing_fields.append(("Start Minute", "सुरुवातीचे मिनिट"))
+            if not str(raw_start_period).strip():
+                missing_fields.append(("Start AM/PM", "सुरुवातीचा AM/PM"))
+            if not str(raw_end_hour).strip():
+                missing_fields.append(("End Hour", "समाप्तीचा तास"))
+            if not str(raw_end_minute).strip():
+                missing_fields.append(("End Minute", "समाप्तीचे मिनिट"))
+            if not str(raw_end_period).strip():
+                missing_fields.append(("End AM/PM", "समाप्तीचा AM/PM"))
+        else:
+            if not start_time:
+                missing_fields.append(("Start Time", "सुरुवातीची वेळ"))
+            if not end_time:
+                missing_fields.append(("End Time", "समाप्तीची वेळ"))
         if not venue_address:
             missing_fields.append(("Venue Address", "कार्यक्रमाचा पत्ता"))
         if require_maps_link and not maps_link:
@@ -1218,6 +1278,28 @@ class WhatsAppService:
                 "Event Date must be a valid today or future date.",
                 "कार्यक्रमाचा दिनांक आजचा किंवा भविष्यातील वैध दिनांक असावा.",
             )
+
+        if use_split_time:
+            converted_start, start_err = WhatsAppService._convert_12h_to_24h(
+                raw_start_hour, raw_start_minute, raw_start_period
+            )
+            if start_err:
+                return _reject(
+                    f"invalid_start_{start_err.split('_', 1)[1]}",
+                    "Start Time must use valid Hour (01-12), Minute (00/15/30/45), and AM/PM.",
+                    "सुरुवातीच्या वेळेसाठी वैध तास (01-12), मिनिट (00/15/30/45) आणि AM/PM निवडा.",
+                )
+            converted_end, end_err = WhatsAppService._convert_12h_to_24h(
+                raw_end_hour, raw_end_minute, raw_end_period
+            )
+            if end_err:
+                return _reject(
+                    f"invalid_end_{end_err.split('_', 1)[1]}",
+                    "End Time must use valid Hour (01-12), Minute (00/15/30/45), and AM/PM.",
+                    "समाप्तीच्या वेळेसाठी वैध तास (01-12), मिनिट (00/15/30/45) आणि AM/PM निवडा.",
+                )
+            start_time = converted_start
+            end_time = converted_end
 
         start_minutes = WhatsAppService._parse_hhmm_minutes(start_time)
         if start_minutes is None:

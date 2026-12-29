@@ -1923,21 +1923,26 @@ def test_event_flow_submission_persists_deduplicates_and_validates(db, auth_citi
             "flow_token": f"evflow_v2_{auth_citizen.id}_deadbeef",
             "event_type": "Rally",
             "event_date": expected_date.strftime("%Y-%m-%d"),
-            "start_time": "09:00",
-            "end_time": "11:00",
+            "start_hour": "09",
+            "start_minute": "00",
+            "start_period": "AM",
+            "end_hour": "11",
+            "end_minute": "00",
+            "end_period": "AM",
             "venue_address": "Dhule",
         },
     )
     assert v2_no_maps["status"] == "event_flow_invalid"
     assert v2_no_maps["reason"] == "missing_required_fields"
+    assert "Google Maps Location Link" in v2_no_maps["reply"]
 
-    # New Flow (evflow_v2_*) accepts valid Google Maps link
-    v2_ok = WhatsAppService.handle_incoming_message(
+    # New Flow (evflow_v2_*) rejects missing split selectors even if legacy HH:MM is sent
+    v2_missing_split = WhatsAppService.handle_incoming_message(
         db,
         auth_citizen.phone_number,
         "interactive",
         text_body="flow_response",
-        message_id="wamid.flow.v2_ok",
+        message_id="wamid.flow.v2_missing_split",
         flow_response={
             "flow_token": f"evflow_v2_{auth_citizen.id}_deadbeef",
             "event_type": "Rally",
@@ -1948,7 +1953,72 @@ def test_event_flow_submission_persists_deduplicates_and_validates(db, auth_citi
             "google_maps_link": "https://maps.app.goo.gl/v2ok123",
         },
     )
+    assert v2_missing_split["status"] == "event_flow_invalid"
+    assert v2_missing_split["reason"] == "missing_required_fields"
+    assert "Start Hour" in v2_missing_split["reply"]
+
+    # New Flow (evflow_v2_*) accepts valid split selectors + valid Google Maps link
+    v2_ok = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.v2_ok",
+        flow_response={
+            "flow_token": f"evflow_v2_{auth_citizen.id}_deadbeef",
+            "event_type": "Rally",
+            "event_date": expected_date.strftime("%Y-%m-%d"),
+            "start_hour": "10",
+            "start_minute": "30",
+            "start_period": "AM",
+            "end_hour": "01",
+            "end_minute": "30",
+            "end_period": "PM",
+            "cleaning_required": "After Event",
+            "venue_address": "Dhule",
+            "google_maps_link": "https://maps.app.goo.gl/v2ok123",
+        },
+    )
     assert v2_ok["status"] == "event_flow_submitted"
+    v2_row = db.query(EventReport).filter(EventReport.source_message_id == "wamid.flow.v2_ok").one()
+    assert v2_row.event_time == "10:30"
+    assert "End: 13:30" in v2_row.location_address
+    assert "10:30 - 13:30" in v2_ok["reply"]
+
+    # Split time end <= start rejected
+    v2_bad_order = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.v2_bad_order",
+        flow_response={
+            "flow_token": f"evflow_v2_{auth_citizen.id}_deadbeef",
+            "event_type": "Rally",
+            "event_date": expected_date.strftime("%Y-%m-%d"),
+            "start_hour": "03",
+            "start_minute": "00",
+            "start_period": "PM",
+            "end_hour": "02",
+            "end_minute": "00",
+            "end_period": "PM",
+            "venue_address": "Dhule",
+            "google_maps_link": "https://maps.app.goo.gl/v2ok123",
+        },
+    )
+    assert v2_bad_order["status"] == "event_flow_invalid"
+    assert v2_bad_order["reason"] == "end_time_before_start_time"
+
+    # 12h -> 24h conversion matrix
+    assert WhatsAppService._convert_12h_to_24h("12", "00", "AM") == ("00:00", None)
+    assert WhatsAppService._convert_12h_to_24h("12", "00", "PM") == ("12:00", None)
+    assert WhatsAppService._convert_12h_to_24h("10", "30", "AM") == ("10:30", None)
+    assert WhatsAppService._convert_12h_to_24h("01", "30", "PM") == ("13:30", None)
+    assert WhatsAppService._convert_12h_to_24h("07", "45", "PM") == ("19:45", None)
+    assert WhatsAppService._convert_12h_to_24h("13", "00", "AM") == (None, "invalid_hour")
+    assert WhatsAppService._convert_12h_to_24h("00", "00", "AM") == (None, "invalid_hour")
+    assert WhatsAppService._convert_12h_to_24h("09", "10", "AM") == (None, "invalid_minute")
+    assert WhatsAppService._convert_12h_to_24h("09", "15", "XM") == (None, "invalid_period")
 
     # Mismatched citizen ID or malformed flow_token must be rejected for both v1 and v2
     wrong_cid = auth_citizen.id + 999
