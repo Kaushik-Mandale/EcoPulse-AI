@@ -9,6 +9,14 @@ import httpx
 from typing import Optional
 from urllib.parse import urlsplit
 from datetime import datetime, date, timezone, timedelta
+from zoneinfo import ZoneInfo
+
+try:
+    _IST_TZ = ZoneInfo("Asia/Kolkata")
+except Exception:
+    _IST_TZ = timezone(timedelta(hours=5, minutes=30))
+
+_LEGACY_EVENT_FLOW_ID = "1766727588136722"
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy import or_, inspect, func
@@ -397,7 +405,7 @@ class WhatsAppService:
                 "1. 🗑️ कचरा नोंदवा / Report Waste\n"
                 "2. ⚠️ सामान्य तक्रार / General Complaint\n"
                 "3. 🚛 घंटागाडी ट्रॅकिंग / Garbage Vehicle Tracking\n"
-                "4. 🗓️ संकलन वेळापत्रक / Collection Schedule\n"
+                "4. 🗓️ कार्यक्रम नियोजन / Event Planning\n"
                 "5. 🪙 इको-वॉलेट आणि रिवॉर्ड्स / EcoWallet & Rewards\n"
                 "6. 📋 माझ्या तक्रारी / My Complaints\n"
                 "7. 🏆 महापालिका सूचना / Municipal Notices\n"
@@ -408,7 +416,7 @@ class WhatsAppService:
                 "1. 🗑️ Report Waste / कचरा नोंदवा\n"
                 "2. ⚠️ General Complaint / सामान्य तक्रार\n"
                 "3. 🚛 Garbage Vehicle Tracking / घंटागाडी ट्रॅकिंग\n"
-                "4. 🗓️ Collection Schedule / संकलन वेळापत्रक\n"
+                "4. 🗓️ Event Planning / कार्यक्रम नियोजन\n"
                 "5. 🪙 EcoWallet & Rewards / इको-वॉलेट आणि रिवॉर्ड्स\n"
                 "6. 📋 My Complaints / माझ्या तक्रारी\n"
                 "7. 🏆 Municipal Notices / महापालिका सूचना\n"
@@ -598,8 +606,8 @@ class WhatsAppService:
             },
             {
                 "id": "MENU_COLLECTION_SCHEDULE",
-                "title": "📅 वेळापत्रक / Schedule",
-                "description": "वेळापत्रक व कार्यक्रम नोंदणी / Schedule & Event Reg."
+                "title": "📅 नियोजन / Event Plan",
+                "description": "कार्यक्रम नियोजन / Event planning & registration"
             },
             {
                 "id": "MENU_ECO_WALLET",
@@ -955,6 +963,94 @@ class WhatsAppService:
         return None, None
 
     @staticmethod
+    def _is_valid_google_maps_url(maps_url: str) -> bool:
+        """Return True only for HTTP/HTTPS URLs pointing to recognized Google Maps hosts/paths."""
+        if not maps_url or not isinstance(maps_url, str):
+            return False
+        trimmed = maps_url.strip()
+        if not trimmed or any(ch.isspace() for ch in trimmed):
+            return False
+        parsed = urlsplit(trimmed)
+        if parsed.scheme.lower() not in {"http", "https"}:
+            return False
+        host = (parsed.hostname or "").lower()
+        path = (parsed.path or "").lower()
+        if host in {"maps.app.goo.gl", "maps.google.com", "maps.google.co.in"}:
+            return True
+        if host == "goo.gl" and path.startswith("/maps"):
+            return True
+        if host in {"google.com", "www.google.com", "google.co.in", "www.google.co.in"} and path.startswith("/maps"):
+            return True
+        return False
+
+    @staticmethod
+    def _parse_hhmm_minutes(raw_time: str) -> Optional[int]:
+        """Parse a strict 24-hour HH:MM time string into minutes since midnight."""
+        if not raw_time:
+            return None
+        match = re.fullmatch(r"([01]\d|2[0-3]):([0-5]\d)", raw_time.strip())
+        if not match:
+            return None
+        return int(match.group(1)) * 60 + int(match.group(2))
+
+    @staticmethod
+    def _parse_flow_date(raw_date) -> Optional[date]:
+        """Parse Meta Flow date strings (ISO, DD/MM/YYYY, DD-MM-YYYY) or epoch timestamps.
+
+        Epoch timestamp semantics:
+        Meta's ``DatePicker`` returns epoch milliseconds representing the selected
+        calendar date. Converting in ``Asia/Kolkata`` (UTC+05:30) safely preserves
+        the selected Indian calendar date for both UTC-midnight timestamps
+        (``00:00Z`` -> ``05:30 IST``, same date) and IST-local-midnight
+        timestamps (``18:30Z`` previous day -> ``00:00 IST``, intended date),
+        as well as afternoon selections.
+        """
+        if raw_date is None:
+            return None
+        if isinstance(raw_date, (int, float)) and not isinstance(raw_date, bool):
+            ts = float(raw_date)
+            if ts > 1e11:  # milliseconds
+                ts /= 1000.0
+            try:
+                return datetime.fromtimestamp(ts, tz=_IST_TZ).date()
+            except (OverflowError, OSError, ValueError):
+                return None
+        text_val = str(raw_date).strip()
+        if not text_val:
+            return None
+        if re.fullmatch(r"\d{10,13}", text_val):
+            ts = float(text_val)
+            if len(text_val) >= 12:
+                ts /= 1000.0
+            try:
+                return datetime.fromtimestamp(ts, tz=_IST_TZ).date()
+            except (OverflowError, OSError, ValueError):
+                return None
+        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
+            try:
+                return datetime.strptime(text_val, fmt).date()
+            except (ValueError, TypeError):
+                continue
+        return None
+
+    @staticmethod
+    def _normalize_flow_payload(flow_response: dict) -> dict:
+        """Unwrap nested Meta Flow response containers and normalize keys to snake_case."""
+        current = flow_response
+        for wrapper in ("data", "response", "payload"):
+            if isinstance(current.get(wrapper), dict) and len(current) == 1:
+                current = current[wrapper]
+        normalized: dict = {}
+        for key, value in current.items():
+            raw_key = str(key).strip().lower()
+            # Strip Meta Flow Builder screen prefixes like "screen_0_event_type_0"
+            raw_key = re.sub(r"^screen_\d+_", "", raw_key)
+            raw_key = re.sub(r"_\d+$", "", raw_key)
+            clean_key = re.sub(r"[\s\-]+", "_", raw_key).strip("_")
+            normalized[clean_key] = value
+        return normalized
+
+    @staticmethod
     def handle_event_flow_submission(
         db: Session,
         citizen: WhatsAppCitizen,
@@ -963,21 +1059,16 @@ class WhatsAppService:
         lang: str = "mr",
         strings: Optional[dict] = None,
     ) -> dict:
-        """Validate, deduplicate, and persist a completed Event Registration Flow submission.
+        """Validate, deduplicate, and persist a completed Event Planning Flow submission.
 
-        Aligned to the visually verified published Flow
-        ``EcoPulse AI – Event Registration`` (Flow ID ``1766727588136722``):
-        1. Event Type
-        2. Event Date
-        3. Start Time
-        4. End Time
-        5. Cleaning Required (Before Event / After Event / Both (Before & After) / Not Required)
-        6. Venue Address
-        7. Optional Google Maps Link
-
-        Because raw JSON keys from Meta's asset export were not available,
-        each field checks its canonical snake_case key plus existing
-        ``event_reports`` aliases; confirm exact keys on the first live submission.
+        Aligned to Flow ``EcoPulse AI – Event Registration`` (Flow ID ``1766727588136722``):
+        1. Event Type (event_type)
+        2. Event Date (event_date) — ISO, DD/MM/YYYY, DD-MM-YYYY, or DatePicker epoch ms
+        3. Start Time (start_time) — 24-hour HH:MM
+        4. End Time (end_time) — 24-hour HH:MM, must be later than Start Time when provided
+        5. Cleaning Required (cleaning_required)
+        6. Venue Address (venue_address)
+        7. Google Maps Location Link (google_maps_link) — required valid HTTP/HTTPS Google Maps URL
         """
         if strings is None:
             all_texts = _build_texts()
@@ -985,10 +1076,24 @@ class WhatsAppService:
 
         allowed_cleaning_options = {
             "before event": "Before Event",
+            "before_event": "Before Event",
+            "before": "Before Event",
             "after event": "After Event",
+            "after_event": "After Event",
+            "after": "After Event",
             "both (before & after)": "Both (Before & After)",
+            "both": "Both (Before & After)",
+            "both_before_after": "Both (Before & After)",
             "not required": "Not Required",
+            "not_required": "Not Required",
+            "none": "Not Required",
         }
+
+        def _reject(reason: str, en_msg: str, mr_msg: str) -> dict:
+            detail = f"{mr_msg}\n{en_msg}" if lang == "mr" else f"{en_msg}\n{mr_msg}"
+            reply = f"{strings['event_flow_invalid']}\n\n• {detail}"
+            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+            return {"status": "event_flow_invalid", "reason": reason, "reply": reply}
 
         # Idempotency guard: replay of the same message_id returns existing record
         if message_id:
@@ -1005,85 +1110,157 @@ class WhatsAppService:
                 }
 
         if not isinstance(flow_response, dict) or flow_response.get("_invalid"):
-            reply = strings["event_flow_invalid"]
-            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
-            return {"status": "event_flow_invalid", "reply": reply}
+            return _reject(
+                "malformed_payload",
+                "Form response could not be read. Please submit again.",
+                "फॉर्मची माहिती वाचता आली नाही. कृपया पुन्हा सबमिट करा.",
+            )
 
-        raw_category = (
-            flow_response.get("event_type")
-            or flow_response.get("category")
-            or flow_response.get("event_category")
-            or ""
+        data = WhatsAppService._normalize_flow_payload(flow_response)
+
+        def _pick(*keys):
+            for k in keys:
+                val = data.get(k)
+                if val is not None and str(val).strip() != "":
+                    return val
+            return ""
+
+        raw_category = _pick("event_type", "category", "event_category", "type")
+        raw_date = _pick("event_date", "date")
+        raw_start_time = _pick("start_time", "event_time", "time", "from_time")
+        raw_end_time = _pick("end_time", "to_time")
+        raw_cleaning = _pick("cleaning_required", "cleaning", "cleaning_requirement")
+        raw_venue = _pick("venue_address", "location_address", "location", "address", "venue")
+        raw_maps_link = _pick(
+            "google_maps_link",
+            "google_maps_location_link",
+            "google_maps_url",
+            "maps_link",
+            "map_link",
+            "location_link",
         )
-        raw_date = (
-            flow_response.get("event_date")
-            or flow_response.get("date")
-            or ""
-        )
-        raw_start_time = (
-            flow_response.get("start_time")
-            or flow_response.get("event_time")
-            or flow_response.get("time")
-            or ""
-        )
-        raw_end_time = flow_response.get("end_time") or ""
-        raw_cleaning = flow_response.get("cleaning_required") or ""
-        raw_venue = (
-            flow_response.get("venue_address")
-            or flow_response.get("location_address")
-            or flow_response.get("location")
-            or flow_response.get("address")
-            or citizen.ward
-            or ""
-        )
-        raw_maps_link = (
-            flow_response.get("google_maps_link")
-            or flow_response.get("maps_link")
-            or flow_response.get("map_link")
-            or ""
-        )
+
+        # Explicit backward-compatible version detection via citizen-bound flow_token.
+        # Format: evflow_(v1|v2)_<citizen_id>_<hex>
+        # - Valid evflow_v1_<citizen.id>_* (legacy Flow 1766727588136722): Maps link optional.
+        # - Valid evflow_v2_<citizen.id>_* or absent token: strict v2 rules (fail closed).
+        # - Mismatched citizen ID or malformed token: reject explicitly.
+        token_pattern = re.compile(r"^evflow_(v1|v2)_(\d+)_[0-9a-f]{8,32}$")
+        submitted_token = str(data.get("flow_token") or flow_response.get("flow_token") or "").strip()
+        pending_token = ""
+        pending_flow_id = ""
+        if citizen.pending_complaint_data:
+            try:
+                pending_obj = json.loads(citizen.pending_complaint_data)
+                if isinstance(pending_obj, dict) and pending_obj.get("flow") == "event_flow":
+                    pending_token = str(pending_obj.get("flow_token") or "").strip()
+                    pending_flow_id = str(pending_obj.get("flow_id") or "").strip()
+            except (ValueError, TypeError):
+                pass
+
+        if submitted_token:
+            match = token_pattern.fullmatch(submitted_token)
+            if not match or int(match.group(2)) != int(citizen.id):
+                return _reject(
+                    "invalid_flow_token",
+                    "Invalid or expired Event Planning session. Please open Event Planning from the menu and submit again.",
+                    "अवैध किंवा कालबाह्य सत्र. कृपया मेनूमधून 'कार्यक्रम नियोजन' पुन्हा उघडून सबमिट करा.",
+                )
+            require_maps_link = match.group(1) == "v2"
+        elif pending_token:
+            pending_match = token_pattern.fullmatch(pending_token)
+            if (
+                pending_match
+                and int(pending_match.group(2)) == int(citizen.id)
+                and pending_match.group(1) == "v1"
+                and pending_flow_id == _LEGACY_EVENT_FLOW_ID
+            ):
+                require_maps_link = False
+            else:
+                require_maps_link = True
+        else:
+            require_maps_link = True
 
         category = str(raw_category).strip()[:80]
-        raw_date_str = str(raw_date).strip()
         start_time = str(raw_start_time).strip()[:8]
         end_time = str(raw_end_time).strip()[:8]
         cleaning_raw = str(raw_cleaning).strip()
         venue_address = str(raw_venue).strip()
         maps_link = str(raw_maps_link).strip()
 
-        if not (category and raw_date_str and start_time and venue_address):
-            reply = strings["event_flow_invalid"]
-            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
-            return {"status": "event_flow_invalid", "reply": reply, "reason": "missing_required_fields"}
+        missing_fields = []
+        if not category:
+            missing_fields.append(("Event Type", "कार्यक्रमाचा प्रकार"))
+        if raw_date == "" or raw_date is None:
+            missing_fields.append(("Event Date", "कार्यक्रमाचा दिनांक"))
+        if not start_time:
+            missing_fields.append(("Start Time", "सुरुवातीची वेळ"))
+        if not end_time:
+            missing_fields.append(("End Time", "समाप्तीची वेळ"))
+        if not venue_address:
+            missing_fields.append(("Venue Address", "कार्यक्रमाचा पत्ता"))
+        if require_maps_link and not maps_link:
+            missing_fields.append(("Google Maps Location Link", "Google Maps स्थान लिंक"))
+
+        if missing_fields:
+            en_list = ", ".join(en for en, _ in missing_fields)
+            mr_list = ", ".join(mr for _, mr in missing_fields)
+            return _reject(
+                "missing_required_fields",
+                f"Missing required field(s): {en_list}.",
+                f"आवश्यक माहिती अपूर्ण आहे: {mr_list}.",
+            )
+
+        parsed_date = WhatsAppService._parse_flow_date(raw_date)
+        if parsed_date is None or parsed_date < datetime.now(_IST_TZ).date():
+            return _reject(
+                "invalid_event_date",
+                "Event Date must be a valid today or future date.",
+                "कार्यक्रमाचा दिनांक आजचा किंवा भविष्यातील वैध दिनांक असावा.",
+            )
+
+        start_minutes = WhatsAppService._parse_hhmm_minutes(start_time)
+        if start_minutes is None:
+            return _reject(
+                "invalid_start_time",
+                "Start Time must be in 24-hour HH:MM format (00:00 to 23:45).",
+                "सुरुवातीची वेळ 24-तास HH:MM स्वरूपात असावी (00:00 ते 23:45).",
+            )
+
+        end_minutes = WhatsAppService._parse_hhmm_minutes(end_time)
+        if end_minutes is None:
+            return _reject(
+                "invalid_end_time",
+                "End Time must be in 24-hour HH:MM format (00:00 to 23:45).",
+                "समाप्तीची वेळ 24-तास HH:MM स्वरूपात असावी (00:00 ते 23:45).",
+            )
+
+        if end_minutes <= start_minutes:
+            return _reject(
+                "end_time_before_start_time",
+                "End Time must be later than Start Time.",
+                "समाप्तीची वेळ सुरुवातीच्या वेळेपेक्षा नंतरची असावी.",
+            )
 
         cleaning_label = ""
         if cleaning_raw:
             cleaning_label = allowed_cleaning_options.get(cleaning_raw.casefold(), "")
             if not cleaning_label:
-                reply = strings["event_flow_invalid"]
-                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
-                return {"status": "event_flow_invalid", "reply": reply, "reason": "invalid_cleaning_required"}
+                return _reject(
+                    "invalid_cleaning_required",
+                    "Cleaning Required must be one of: Before Event, After Event, Both (Before & After), or Not Required.",
+                    "स्वच्छता आवश्यक पर्याय अवैध आहे.",
+                )
 
-        if maps_link and urlsplit(maps_link).scheme.lower() not in {"http", "https"}:
-            reply = strings["event_flow_invalid"]
-            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
-            return {"status": "event_flow_invalid", "reply": reply, "reason": "invalid_maps_link"}
+        if maps_link and not WhatsAppService._is_valid_google_maps_url(maps_link):
+            return _reject(
+                "invalid_maps_link",
+                "Google Maps Location Link must be a valid HTTP/HTTPS Google Maps URL (e.g., https://maps.app.goo.gl/... or https://maps.google.com/?q=...).",
+                "Google Maps स्थान लिंक ही वैध HTTP/HTTPS Google Maps URL असावी.",
+            )
 
-        parsed_date = None
-        for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
-            try:
-                parsed_date = datetime.strptime(raw_date_str, fmt).date()
-                break
-            except (ValueError, TypeError):
-                continue
-
-        if parsed_date is None or parsed_date < datetime.now(timezone.utc).date():
-            reply = strings["event_flow_invalid"]
-            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
-            return {"status": "event_flow_invalid", "reply": reply, "reason": "invalid_event_date"}
-
-        lat = flow_response.get("latitude")
-        lng = flow_response.get("longitude")
+        lat = data.get("latitude")
+        lng = data.get("longitude")
         try:
             lat_val = float(lat) if lat is not None and str(lat).strip() != "" else None
             lng_val = float(lng) if lng is not None and str(lng).strip() != "" else None
@@ -1092,11 +1269,7 @@ class WhatsAppService:
         if (lat_val is None or lng_val is None) and maps_link:
             lat_val, lng_val = WhatsAppService._extract_coords_from_maps_link(maps_link)
 
-        # Preserve End Time, Cleaning Required, and Maps Link in location_address
-        # without requiring any schema migration on event_reports.
-        address_parts = [venue_address]
-        if end_time:
-            address_parts.append(f"End: {end_time}")
+        address_parts = [venue_address, f"End: {end_time}"]
         if cleaning_label:
             address_parts.append(f"Cleaning: {cleaning_label}")
         if maps_link:
@@ -1137,7 +1310,7 @@ class WhatsAppService:
                 }
             raise
 
-        time_display = f"{start_time} - {end_time}" if end_time else start_time
+        time_display = f"{start_time} - {end_time}"
         reply = strings["event_flow_success"].format(
             reference_id=ref_id,
             category=category,
@@ -2675,9 +2848,8 @@ class WhatsAppService:
             WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply, interactive=interactive)
             return {"status": "truck_unavailable", "reply": reply}
 
-        # Option 4: Collection Schedule menu slot -> Launch published Meta Flow
-        # "EcoPulse AI – Event Registration" (ID configured via WHATSAPP_EVENT_FLOW_ID).
-        if clean_text in {"MENU_COLLECTION_SCHEDULE", "4"} or "schedule" in lowered or "वेळापत्रक" in lowered:
+        # Option 4: Event Planning (keeps MENU_COLLECTION_SCHEDULE callback ID for compatibility)
+        if clean_text in {"MENU_COLLECTION_SCHEDULE", "4"} or "event planning" in lowered or "कार्यक्रम नियोजन" in lowered or "schedule" in lowered or "वेळापत्रक" in lowered:
             flow_id = (getattr(config, "WHATSAPP_EVENT_FLOW_ID", "") or "").strip()
             if not flow_id:
                 reply = strings["schedule_unavailable"]
@@ -2688,7 +2860,8 @@ class WhatsAppService:
 
             flow_body = strings["event_flow_body"]
             flow_cta = strings["event_flow_cta"]
-            flow_token = f"evflow_{citizen.id}_{secrets.token_hex(8)}"
+            flow_version = "v1" if flow_id == _LEGACY_EVENT_FLOW_ID else "v2"
+            flow_token = f"evflow_{flow_version}_{citizen.id}_{secrets.token_hex(8)}"
             citizen.conversation_state = "AWAITING_EVENT_FLOW"
             citizen.pending_complaint_data = json.dumps({"flow": "event_flow", "flow_id": flow_id, "flow_token": flow_token})
             db.commit()
