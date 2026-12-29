@@ -181,11 +181,12 @@ def test_interactive_list_selections(db, auth_citizen):
     )
     assert res3["status"] == "truck_unavailable"
 
-    # 4. Collection schedule
+    # 4. Collection schedule -> launches published Event Registration Flow
     res4 = WhatsAppService.handle_incoming_message(
         db, auth_citizen.phone_number, "interactive", text_body="MENU_COLLECTION_SCHEDULE"
     )
-    assert res4["status"] == "schedule_unavailable"
+    assert res4["status"] == "event_flow_sent"
+    assert res4["flow_id"] == "1766727588136722"
 
     # 5. Eco Wallet
     res5 = WhatsAppService.handle_incoming_message(
@@ -323,7 +324,7 @@ def test_numeric_compatibility_preserved(db, auth_citizen, sent_messages):
         "awaiting_photo",
         "awaiting_general_complaint",
         "truck_unavailable",
-        "schedule_unavailable",
+        "event_flow_sent",
         "wallet_info",
         "track_complaints",
         "notices_unavailable",
@@ -354,8 +355,8 @@ def test_numeric_compatibility_preserved(db, auth_citizen, sent_messages):
         ("सामान्य", "awaiting_general_complaint"),
         ("vehicle", "truck_unavailable"),
         ("घंटागाडी", "truck_unavailable"),
-        ("schedule", "schedule_unavailable"),
-        ("वेळापत्रक", "schedule_unavailable"),
+        ("schedule", "event_flow_sent"),
+        ("वेळापत्रक", "event_flow_sent"),
         ("wallet", "wallet_info"),
         ("वॉलेट", "wallet_info"),
         ("my complaints", "track_complaints"),
@@ -1494,7 +1495,7 @@ def test_repeated_open_full_menu_clicks_prevent_recursion_and_duplicates(db, aut
     ("1", "awaiting_photo"),
     ("2", "awaiting_general_complaint"),
     ("3", "truck_unavailable"),
-    ("4", "schedule_unavailable"),
+    ("4", "event_flow_sent"),
     ("5", "wallet_info"),
     ("6", "track_complaints"),
     ("7", "notices_unavailable"),
@@ -1666,4 +1667,261 @@ def test_single_response_dispatch_per_incoming_message(db, auth_citizen, sent_me
         db, auth_citizen.phone_number, "text", text_body="5"
     )
     assert len(sent_messages) == 1
+
+
+def test_option_4_sends_published_event_flow_and_falls_back_when_unset(db, auth_citizen, sent_messages, monkeypatch):
+    from server.utils.config import config
+    sent_messages.clear()
+    monkeypatch.setattr(config, "WHATSAPP_EVENT_FLOW_ID", "1766727588136722")
+    res = WhatsAppService.handle_incoming_message(
+        db, auth_citizen.phone_number, "interactive", text_body="MENU_COLLECTION_SCHEDULE"
+    )
+    assert res["status"] == "event_flow_sent"
+    assert res["flow_id"] == "1766727588136722"
+    db.refresh(auth_citizen)
+    assert auth_citizen.conversation_state == "AWAITING_EVENT_FLOW"
+    interactive = sent_messages[-1]["interactive"]
+    assert interactive["type"] == "flow"
+    assert interactive["action"]["name"] == "flow"
+    params = interactive["action"]["parameters"]
+    assert params["flow_id"] == "1766727588136722"
+    assert params["flow_message_version"] == "3"
+    assert params["mode"] == "published"
+    assert params["flow_token"].startswith(f"evflow_{auth_citizen.id}_")
+
+    # Fallback when flow ID is empty
+    monkeypatch.setattr(config, "WHATSAPP_EVENT_FLOW_ID", "")
+    fallback = WhatsAppService.handle_incoming_message(
+        db, auth_citizen.phone_number, "text", text_body="4"
+    )
+    assert fallback["status"] == "schedule_unavailable"
+
+
+def test_event_flow_submission_persists_deduplicates_and_validates(db, auth_citizen, sent_messages, future_event_date):
+    from datetime import datetime
+    from server.models.event_report import EventReport
+    expected_date = datetime.strptime(future_event_date, "%d/%m/%Y").date()
+    # Valid submission
+    sent_messages.clear()
+    valid_payload = {
+        "event_type": "Public Gathering",
+        "event_date": expected_date.strftime("%Y-%m-%d"),
+        "start_time": "18:00",
+        "end_time": "22:00",
+        "cleaning_required": "Both (Before & After)",
+        "venue_address": "Shivaji Ground, Dhule",
+        "google_maps_link": "https://maps.google.com/?q=20.9042,74.7749",
+    }
+    res = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.001",
+        flow_response=valid_payload,
+    )
+    assert res["status"] == "event_flow_submitted"
+    assert res["reference_id"] in res["reply"]
+    rows = db.query(EventReport).filter(EventReport.source_message_id == "wamid.flow.001").all()
+    assert len(rows) == 1
+    assert rows[0].whatsapp_citizen_id == auth_citizen.id
+    assert rows[0].category == "Public Gathering"
+    assert rows[0].event_time == "18:00"
+    assert "Shivaji Ground, Dhule" in rows[0].location_address
+    assert "End: 22:00" in rows[0].location_address
+    assert "Cleaning: Both (Before & After)" in rows[0].location_address
+    assert "Maps: https://maps.google.com/?q=20.9042,74.7749" in rows[0].location_address
+    assert rows[0].latitude == pytest.approx(20.9042)
+    assert rows[0].longitude == pytest.approx(74.7749)
+    assert rows[0].event_date == expected_date
+    assert "18:00 - 22:00" in res["reply"]
+
+    # Invalid cleaning_required value is rejected cleanly
+    bad_cleaning = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.bad_clean",
+        flow_response={
+            "event_type": "Rally",
+            "event_date": expected_date.strftime("%Y-%m-%d"),
+            "start_time": "09:00",
+            "cleaning_required": "Invalid Option",
+            "venue_address": "Dhule",
+        },
+    )
+    assert bad_cleaning["status"] == "event_flow_invalid"
+    assert bad_cleaning["reason"] == "invalid_cleaning_required"
+
+    # Invalid Google Maps link scheme is rejected cleanly
+    bad_maps = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.bad_maps",
+        flow_response={
+            "event_type": "Rally",
+            "event_date": expected_date.strftime("%Y-%m-%d"),
+            "start_time": "09:00",
+            "venue_address": "Dhule",
+            "google_maps_link": "javascript:alert(1)",
+        },
+    )
+    assert bad_maps["status"] == "event_flow_invalid"
+    assert bad_maps["reason"] == "invalid_maps_link"
+
+    # Duplicate message_id replay is idempotent
+    dup = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.001",
+        flow_response=valid_payload,
+    )
+    assert dup["status"] == "event_flow_duplicate"
+    assert dup["reference_id"] == res["reference_id"]
+    assert db.query(EventReport).filter(EventReport.source_message_id == "wamid.flow.001").count() == 1
+
+    # Incomplete / invalid / past-date submissions create no rows
+    bad_missing = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.bad1",
+        flow_response={"category": "Rally"},
+    )
+    assert bad_missing["status"] == "event_flow_invalid"
+
+    bad_past = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.bad2",
+        flow_response={
+            "category": "Rally",
+            "event_date": "2020-01-01",
+            "event_time": "10:00",
+            "location_address": "Dhule",
+        },
+    )
+    assert bad_past["status"] == "event_flow_invalid"
+    assert db.query(EventReport).filter(EventReport.source_message_id.in_(["wamid.flow.bad1", "wamid.flow.bad2"])).count() == 0
+
+
+def test_webhook_parses_nfm_reply_and_persists_event_report(auth_citizen, monkeypatch, future_event_date):
+    import hashlib
+    import hmac
+    import json
+    from fastapi.testclient import TestClient
+    from server.main import app
+    from server.utils.config import config
+    from datetime import datetime
+    iso_date = datetime.strptime(future_event_date, "%d/%m/%Y").strftime("%Y-%m-%d")
+
+    monkeypatch.setattr(config, "META_APP_SECRET", "test-meta-secret")
+    body = json.dumps({
+        "entry": [{
+            "changes": [{
+                "value": {
+                    "messages": [{
+                        "id": "wamid.flow.webhook.1",
+                        "from": auth_citizen.phone_number,
+                        "type": "interactive",
+                        "interactive": {
+                            "type": "nfm_reply",
+                            "nfm_reply": {
+                                "name": "flow",
+                                "body": "Sent",
+                                "response_json": json.dumps({
+                                    "category": "Festival",
+                                    "event_date": iso_date,
+                                    "event_time": "19:30",
+                                    "location_address": "Deopur, Dhule",
+                                }),
+                            },
+                        },
+                    }]
+                }
+            }]
+        }]
+    }).encode("utf-8")
+    sig = "sha256=" + hmac.new(b"test-meta-secret", body, hashlib.sha256).hexdigest()
+    tc = TestClient(app)
+    resp = tc.post("/api/whatsapp/webhook", content=body, headers={"X-Hub-Signature-256": sig})
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "processed"
+
+
+def test_duplicate_whatsapp_complaint_does_not_claim_ecocoin_reward(db, auth_citizen, sent_messages):
+    import json
+    from server.models.complaint import Complaint
+
+    auth_citizen.preferred_language = "en"
+    auth_citizen.conversation_state = "AWAITING_LOCATION"
+    sha = "a" * 64
+    phash = "0123456789abcdef"
+    auth_citizen.pending_complaint_data = json.dumps({
+        "flow": "waste",
+        "image_url": "r2:complaints/first.jpg",
+        "media_id": "mid-1",
+        "sha256": sha,
+        "phash": phash,
+        "waste_type": "Mixed Municipal Waste",
+    })
+    db.commit()
+
+    first = WhatsAppService.handle_incoming_message(
+        db, auth_citizen.phone_number, "location", latitude=20.9042, longitude=74.7749, message_id="msg-dup-1"
+    )
+    assert first["status"] == "complaint_created"
+    assert "+20 EcoCoins" in first["reply"]
+
+    # Same image, same location -> linked duplicate, NO +20 EcoCoins reward text
+    auth_citizen.conversation_state = "AWAITING_LOCATION"
+    auth_citizen.pending_complaint_data = json.dumps({
+        "flow": "waste",
+        "image_url": "r2:complaints/second.jpg",
+        "media_id": "mid-2",
+        "sha256": sha,
+        "phash": phash,
+        "waste_type": "Mixed Municipal Waste",
+    })
+    db.commit()
+
+    second = WhatsAppService.handle_incoming_message(
+        db, auth_citizen.phone_number, "location", latitude=20.9042, longitude=74.7749, message_id="msg-dup-2"
+    )
+    assert second["status"] == "complaint_created"
+    assert "+20 EcoCoins" not in second["reply"]
+    assert "no duplicate EcoCoins" in second["reply"]
+    assert first["ticket"] in second["reply"]
+
+    c2 = db.query(Complaint).filter(Complaint.tracking_number == second["ticket"]).one()
+    assert c2.duplicate_review_status == "linked_duplicate"
+
+    # Same image, different location -> flagged for review, NO +20 EcoCoins reward text
+    auth_citizen.conversation_state = "AWAITING_LOCATION"
+    auth_citizen.pending_complaint_data = json.dumps({
+        "flow": "waste",
+        "image_url": "r2:complaints/third.jpg",
+        "media_id": "mid-3",
+        "sha256": sha,
+        "phash": phash,
+        "waste_type": "Mixed Municipal Waste",
+    })
+    db.commit()
+
+    third = WhatsAppService.handle_incoming_message(
+        db, auth_citizen.phone_number, "location", latitude=20.9500, longitude=74.8200, message_id="msg-dup-3"
+    )
+    assert third["status"] == "complaint_created"
+    assert "+20 EcoCoins" not in third["reply"]
+    assert "flagged for review" in third["reply"]
+    c3 = db.query(Complaint).filter(Complaint.tracking_number == third["ticket"]).one()
+    assert c3.duplicate_review_status == "needs_review"
 

@@ -128,6 +128,35 @@ def get_admin_complaints(
     return ComplaintService.get_all_complaints(db)
 
 
+@router.get("/event-reports")
+def get_admin_event_reports(
+    db: Session = Depends(get_db),
+    current_admin: User = Depends(get_current_admin_user),
+):
+    """Read-only list of Event Registration submissions for municipal administrators."""
+    require_municipal_admin(current_admin)
+    from server.models.event_report import EventReport
+    rows = db.query(EventReport).order_by(EventReport.id.desc()).all()
+    return [
+        {
+            "id": r.id,
+            "reference_id": r.reference_id,
+            "source_message_id": r.source_message_id,
+            "citizen_id": r.citizen_id,
+            "whatsapp_citizen_id": r.whatsapp_citizen_id,
+            "category": r.category,
+            "event_date": r.event_date.isoformat() if r.event_date else None,
+            "event_time": r.event_time,
+            "location_address": r.location_address,
+            "latitude": r.latitude,
+            "longitude": r.longitude,
+            "status": r.status,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]
+
+
 @router.get("/complaints/{complaint_db_id}/operations")
 def get_complaint_operations(
     complaint_db_id: int,

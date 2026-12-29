@@ -26,6 +26,8 @@ from server.schemas.complaint import (
     PublicComplaintTrackingResponse,
 )
 from server.services.ai_service import AIService
+from server.services.duplicate_image_service import compute_image_hashes, find_duplicate_complaint
+import base64
 
 logger = logging.getLogger(__name__)
 
@@ -346,17 +348,53 @@ class ComplaintService:
         }
 
     @staticmethod
+    def _extract_image_bytes_for_hashing(image_ref: Optional[str]) -> Optional[bytes]:
+        """Safely decode inline data-URL bytes for ImageGuard hashing when present."""
+        if not image_ref or not isinstance(image_ref, str):
+            return None
+        trimmed = image_ref.strip()
+        if trimmed.startswith("data:image/") and ";base64," in trimmed:
+            try:
+                _, b64_data = trimmed.split(";base64,", 1)
+                return base64.b64decode(b64_data, validate=True)
+            except Exception:
+                return None
+        return None
+
+    @staticmethod
     def create_complaint(
         db: Session, payload: ComplaintCreate, user: Optional[User] = None
     ) -> ComplaintSubmissionResponse:
         ai_res = AIService.verify_waste_image(payload.image_url, payload.type)
         tracking_token = ComplaintService.generate_tracking_secret()
         tracking_secret_hash = ComplaintService.hash_tracking_secret(tracking_token)
+        img_bytes = ComplaintService._extract_image_bytes_for_hashing(payload.image_url)
+        img_sha256, img_phash = compute_image_hashes(img_bytes) if img_bytes else (None, None)
 
         new_complaint = None
         for attempt in range(_MAX_RETRIES):
             tracking_num = _generate_web_tracking_id()
             try:
+                dup_result = find_duplicate_complaint(
+                    db,
+                    image_sha256=img_sha256,
+                    image_phash=img_phash,
+                    latitude=payload.latitude,
+                    longitude=payload.longitude,
+                    location_address=payload.location,
+                    category=payload.type,
+                ) if (img_sha256 or img_phash) else None
+                is_linked = bool(
+                    dup_result and dup_result.action == "link" and dup_result.matched_complaint is not None
+                )
+                dup_of_id = dup_result.matched_complaint.id if is_linked else None
+                dup_match_type = dup_result.match_type if dup_result else None
+                dup_review_status = (
+                    "linked_duplicate"
+                    if is_linked
+                    else ("needs_review" if (dup_result and dup_result.action == "review") else None)
+                )
+
                 new_complaint = Complaint(
                     tracking_number=tracking_num,
                     tracking_secret=tracking_secret_hash,
@@ -368,6 +406,11 @@ class ComplaintService:
                     waste_type=payload.type,
                     description=payload.description,
                     image_url=payload.image_url,
+                    image_sha256=img_sha256,
+                    image_phash=img_phash,
+                    duplicate_of_complaint_id=dup_of_id,
+                    duplicate_match_type=dup_match_type,
+                    duplicate_review_status=dup_review_status,
                     ai_status=ai_res["status"],
                     ai_confidence=ai_res["confidence"],
                     status="Pending",
