@@ -85,9 +85,7 @@ def get_current_user_optional(token: Optional[str] = Depends(oauth2_scheme), db:
         return None
     if int(payload.get("sv", 0)) != int(getattr(user, "session_version", 0) or 0):
         return None
-    if user.role in {"admin", "collector"} and (
-        not getattr(user, "mfa_enabled", False) or payload.get("mfa") is not True
-    ):
+    if user.role in {"admin", "collector"} and getattr(user, "mfa_enabled", False) and payload.get("mfa") is not True:
         return None
     return user
 
