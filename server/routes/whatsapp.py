@@ -201,6 +201,7 @@ async def receive_meta_webhook(request: Request, db: Session = Depends(get_db)):
 
                 media_id = ""
                 flow_response = None
+                context_message_id = ((msg.get("context") or {}).get("id") or "").strip() or None
                 if msg_type == "text":
                     text_content = msg.get("text", {}).get("body", "")
                 elif msg_type == "interactive":
@@ -251,6 +252,7 @@ async def receive_meta_webhook(request: Request, db: Session = Depends(get_db)):
                         location_address=location_address,
                         message_id=msg_id,
                         flow_response=flow_response,
+                        context_message_id=context_message_id,
                     )
 
                     # Mark as COMPLETED upon successful processing

@@ -1079,6 +1079,211 @@ class WhatsAppService:
         return normalized
 
     @staticmethod
+    def _extract_outbound_message_id(send_result: Optional[dict]) -> Optional[str]:
+        """Extract Meta outbound wamid from send_meta_whatsapp / send_meta_location_request response."""
+        if not isinstance(send_result, dict):
+            return None
+        messages = send_result.get("messages")
+        if isinstance(messages, list) and messages and isinstance(messages[0], dict):
+            msg_id = (messages[0].get("id") or "").strip()
+            return msg_id or None
+        msg_id = (send_result.get("message_id") or "").strip()
+        return msg_id or None
+
+    @staticmethod
+    def handle_event_location_submission(
+        db: Session,
+        citizen: WhatsAppCitizen,
+        latitude=None,
+        longitude=None,
+        location_name: Optional[str] = None,
+        location_address: Optional[str] = None,
+        message_id: Optional[str] = None,
+        context_message_id: Optional[str] = None,
+        lang: str = "mr",
+        strings: Optional[dict] = None,
+    ) -> Optional[dict]:
+        """Correlate and persist an incoming native WhatsApp location for a pending EventReport.
+
+        Returns None when the location does not correspond to any Event Planning
+        location request (so callers can let the existing waste-complaint flow handle it).
+        """
+        if strings is None:
+            all_texts = _build_texts()
+            strings = all_texts.get(lang, all_texts["mr"])
+
+        now = datetime.now(timezone.utc)
+
+        def _format_confirmed(evt: EventReport) -> str:
+            time_display = f"{evt.event_time} - {evt.end_time}" if evt.end_time else evt.event_time
+            cleaning_display = evt.cleaning_required or "Not Specified"
+            maps_display = evt.maps_url or (
+                f"https://www.google.com/maps?q={evt.latitude},{evt.longitude}"
+                if evt.latitude is not None and evt.longitude is not None
+                else ""
+            )
+            return strings["event_flow_location_confirmed"].format(
+                reference_id=evt.reference_id,
+                category=evt.category,
+                event_date=evt.event_date.isoformat() if evt.event_date else "",
+                event_time=time_display,
+                cleaning=cleaning_display,
+                location=evt.location_address,
+                maps_url=maps_display,
+            )
+
+        # 1. Idempotency: duplicate webhook delivery of the same location message_id
+        if message_id:
+            already = db.query(EventReport).filter(
+                EventReport.location_message_id == message_id,
+                EventReport.whatsapp_citizen_id == citizen.id,
+            ).first()
+            if already:
+                reply = _format_confirmed(already)
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                return {
+                    "status": "event_confirmed",
+                    "reference_id": already.reference_id,
+                    "reply": reply,
+                    "recovered": True,
+                }
+
+        # 2. Exact correlation using Meta context.id -> location_request_message_id
+        target_event: Optional[EventReport] = None
+        if context_message_id:
+            target_event = db.query(EventReport).filter(
+                EventReport.location_request_message_id == context_message_id,
+                EventReport.whatsapp_citizen_id == citizen.id,
+            ).first()
+            if target_event is None:
+                return None
+        else:
+            # No context.id: only fall back to pending events when NOT in waste AWAITING_LOCATION
+            if citizen.conversation_state == "AWAITING_LOCATION":
+                return None
+            pending_events = db.query(EventReport).filter(
+                EventReport.whatsapp_citizen_id == citizen.id,
+                EventReport.status == "awaiting_location",
+            ).order_by(EventReport.id.desc()).all()
+            if not pending_events:
+                return None
+            if len(pending_events) > 1:
+                reply = strings["event_flow_location_ambiguous"]
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                return {"status": "event_location_ambiguous", "reply": reply}
+            target_event = pending_events[0]
+
+        # 3. Already confirmed event replied to again
+        if target_event.status == "confirmed":
+            reply = _format_confirmed(target_event)
+            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+            return {
+                "status": "event_confirmed",
+                "reference_id": target_event.reference_id,
+                "reply": reply,
+                "recovered": True,
+            }
+
+        # 4. Expiration check
+        expires_at = target_event.location_expires_at
+        if expires_at is not None:
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if expires_at < now or target_event.status == "location_expired":
+                if target_event.status != "location_expired":
+                    target_event.status = "location_expired"
+                    db.commit()
+                reply = strings["event_flow_location_expired"].format(reference_id=target_event.reference_id)
+                WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                return {
+                    "status": "event_location_expired",
+                    "reference_id": target_event.reference_id,
+                    "reply": reply,
+                }
+        elif target_event.status == "location_expired":
+            reply = strings["event_flow_location_expired"].format(reference_id=target_event.reference_id)
+            WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+            return {
+                "status": "event_location_expired",
+                "reference_id": target_event.reference_id,
+                "reply": reply,
+            }
+
+        # 5. Validate coordinates strictly
+        try:
+            lat_val = float(latitude)
+            lng_val = float(longitude)
+            valid_coords = (
+                math.isfinite(lat_val)
+                and math.isfinite(lng_val)
+                and -90.0 <= lat_val <= 90.0
+                and -180.0 <= lng_val <= 180.0
+            )
+        except (TypeError, ValueError):
+            valid_coords = False
+
+        if not valid_coords:
+            reply = strings["event_flow_location_invalid"]
+            send_res = WhatsAppService.send_meta_location_request(citizen.phone_number, reply)
+            new_req_id = WhatsAppService._extract_outbound_message_id(send_res)
+            if new_req_id and new_req_id != target_event.location_request_message_id:
+                target_event.location_request_message_id = new_req_id
+                db.commit()
+            return {
+                "status": "event_location_invalid",
+                "reference_id": target_event.reference_id,
+                "reply": reply,
+            }
+
+        # 6. Persist confirmed venue location & auto-generated Google Maps URL
+        clean_name = (str(location_name).strip()[:255]) if location_name and str(location_name).strip() else None
+        explicit_parts = [
+            str(p).strip() for p in (location_name, location_address)
+            if p and str(p).strip()
+        ]
+        if explicit_parts:
+            resolved_address = f"{', '.join(explicit_parts)} ({lat_val:.6f}, {lng_val:.6f})"[:512]
+        else:
+            resolved_address = f"Shared via WhatsApp ({lat_val:.6f}, {lng_val:.6f})"
+
+        maps_url = f"https://www.google.com/maps?q={lat_val},{lng_val}"
+        target_event.latitude = lat_val
+        target_event.longitude = lng_val
+        target_event.location_name = clean_name
+        target_event.location_address = resolved_address
+        target_event.maps_url = maps_url
+        target_event.location_message_id = message_id or None
+        target_event.location_received_at = now
+        target_event.status = "confirmed"
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            if message_id:
+                existing = db.query(EventReport).filter(
+                    EventReport.location_message_id == message_id
+                ).first()
+                if existing:
+                    reply = _format_confirmed(existing)
+                    WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+                    return {
+                        "status": "event_confirmed",
+                        "reference_id": existing.reference_id,
+                        "reply": reply,
+                        "recovered": True,
+                    }
+            raise
+
+        reply = _format_confirmed(target_event)
+        WhatsAppService.send_meta_whatsapp(citizen.phone_number, reply)
+        return {
+            "status": "event_confirmed",
+            "reference_id": target_event.reference_id,
+            "maps_url": maps_url,
+            "reply": reply,
+        }
+
+    @staticmethod
     def handle_event_flow_submission(
         db: Session,
         citizen: WhatsAppCitizen,
@@ -1235,6 +1440,11 @@ class WhatsAppService:
         venue_address = str(raw_venue).strip()
         maps_link = str(raw_maps_link).strip()
 
+        # New native-location Flow mode: when venue_address and google_maps_link are both omitted,
+        # persist the EventReport as awaiting_location and send a native WhatsApp location request.
+        # Legacy submissions that include venue_address preserve the existing direct-persistence path.
+        use_native_location = not venue_address and not maps_link
+
         missing_fields = []
         if not category:
             missing_fields.append(("Event Type", "कार्यक्रमाचा प्रकार"))
@@ -1258,10 +1468,11 @@ class WhatsAppService:
                 missing_fields.append(("Start Time", "सुरुवातीची वेळ"))
             if not end_time:
                 missing_fields.append(("End Time", "समाप्तीची वेळ"))
-        if not venue_address:
-            missing_fields.append(("Venue Address", "कार्यक्रमाचा पत्ता"))
-        if require_maps_link and not maps_link:
-            missing_fields.append(("Google Maps Location Link", "Google Maps स्थान लिंक"))
+        if not use_native_location:
+            if not venue_address:
+                missing_fields.append(("Venue Address", "कार्यक्रमाचा पत्ता"))
+            if require_maps_link and not maps_link:
+                missing_fields.append(("Google Maps Location Link", "Google Maps स्थान लिंक"))
 
         if missing_fields:
             en_list = ", ".join(en for en, _ in missing_fields)
@@ -1352,6 +1563,56 @@ class WhatsAppService:
         if (lat_val is None or lng_val is None) and maps_link:
             lat_val, lng_val = WhatsAppService._extract_coords_from_maps_link(maps_link)
 
+        if use_native_location:
+            ref_id = _generate_event_reference_id()
+            expires_at = datetime.now(timezone.utc) + timedelta(hours=24)
+            new_evt = EventReport(
+                reference_id=ref_id,
+                source_message_id=message_id,
+                citizen_id=citizen.user_id,
+                whatsapp_citizen_id=citizen.id,
+                category=category,
+                event_date=parsed_date,
+                event_time=start_time,
+                end_time=end_time,
+                cleaning_required=cleaning_label or None,
+                location_address="Pending venue location",
+                status="awaiting_location",
+                location_expires_at=expires_at,
+            )
+            try:
+                db.add(new_evt)
+                citizen.conversation_state = "IDLE"
+                citizen.pending_complaint_data = None
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                existing_evt = db.query(EventReport).filter(
+                    EventReport.source_message_id == message_id
+                ).first() if message_id else None
+                if existing_evt:
+                    dup_reply = strings["event_flow_duplicate"].format(reference_id=existing_evt.reference_id)
+                    WhatsAppService.send_meta_whatsapp(citizen.phone_number, dup_reply)
+                    return {
+                        "status": "event_flow_duplicate",
+                        "reference_id": existing_evt.reference_id,
+                        "reply": dup_reply,
+                    }
+                raise
+
+            loc_prompt = strings["event_flow_location_request"]
+            send_res = WhatsAppService.send_meta_location_request(citizen.phone_number, loc_prompt)
+            outbound_msg_id = WhatsAppService._extract_outbound_message_id(send_res)
+            if outbound_msg_id:
+                new_evt.location_request_message_id = outbound_msg_id
+                db.commit()
+            return {
+                "status": "event_awaiting_location",
+                "reference_id": ref_id,
+                "location_request_message_id": outbound_msg_id,
+                "reply": loc_prompt,
+            }
+
         address_parts = [venue_address, f"End: {end_time}"]
         if cleaning_label:
             address_parts.append(f"Cleaning: {cleaning_label}")
@@ -1368,7 +1629,14 @@ class WhatsAppService:
             category=category,
             event_date=parsed_date,
             event_time=start_time,
+            end_time=end_time,
+            cleaning_required=cleaning_label or None,
             location_address=location_address,
+            maps_url=maps_link or (
+                f"https://www.google.com/maps?q={lat_val},{lng_val}"
+                if lat_val is not None and lng_val is not None
+                else None
+            ),
             latitude=lat_val,
             longitude=lng_val,
             status="submitted",
@@ -1644,6 +1912,7 @@ class WhatsAppService:
         location_address: Optional[str] = None,
         message_id: str = None,
         flow_response: Optional[dict] = None,
+        context_message_id: Optional[str] = None,
     ) -> dict:
         """
         Central message handling engine for WhatsApp.
@@ -2363,6 +2632,21 @@ class WhatsAppService:
         # ----------------------------------------------------------------
         is_location_event = (message_type == "location" or (latitude is not None and longitude is not None))
         if is_location_event or manual_waste_address:
+            if is_location_event:
+                event_loc_res = WhatsAppService.handle_event_location_submission(
+                    db=db,
+                    citizen=citizen,
+                    latitude=latitude,
+                    longitude=longitude,
+                    location_name=location_name,
+                    location_address=location_address,
+                    message_id=message_id,
+                    context_message_id=context_message_id,
+                    lang=lang,
+                    strings=strings,
+                )
+                if event_loc_res is not None:
+                    return event_loc_res
             # Recovery Check: If this inbound message already created a complaint, recover original confirmation
             if message_id:
                 from server.models.whatsapp_session import WhatsAppProcessedMessage

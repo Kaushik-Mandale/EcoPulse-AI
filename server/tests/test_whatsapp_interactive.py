@@ -2272,3 +2272,270 @@ def test_duplicate_whatsapp_complaint_does_not_claim_ecocoin_reward(db, auth_cit
     c3 = db.query(Complaint).filter(Complaint.tracking_number == third["ticket"]).one()
     assert c3.duplicate_review_status == "needs_review"
 
+
+def test_event_planning_native_location_flow_end_to_end(db, auth_citizen, sent_messages, monkeypatch, future_event_date):
+    """Covers native location_request_message, context.id correlation, GPS & map pin,
+    multiple pending events, invalid coords, expiration, idempotency, and confirmation."""
+    from datetime import datetime, timedelta, timezone
+    from server.models.event_report import EventReport
+
+    expected_date = datetime.strptime(future_event_date, "%d/%m/%Y").date()
+    outbound_counter = {"n": 0}
+
+    def fake_send_meta_whatsapp(to_phone, message_text, buttons=None, interactive=None):
+        outbound_counter["n"] += 1
+        mid = f"wamid.out.locreq.{outbound_counter['n']}"
+        sent_messages.append({
+            "to_phone": to_phone,
+            "message_text": message_text,
+            "buttons": buttons,
+            "interactive": interactive,
+            "message_id": mid,
+        })
+        return {"messages": [{"id": mid}]}
+
+    monkeypatch.setattr(WhatsAppService, "send_meta_whatsapp", staticmethod(fake_send_meta_whatsapp))
+
+    # 1. Submit new Flow (no venue_address / google_maps_link) -> awaiting_location + native request
+    sent_messages.clear()
+    evt1_res = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.native.1",
+        flow_response={
+            "event_type": "Wedding",
+            "event_date": expected_date.strftime("%Y-%m-%d"),
+            "start_time": "10:00",
+            "end_time": "14:00",
+            "cleaning_required": "Both (Before & After)",
+        },
+    )
+    assert evt1_res["status"] == "event_awaiting_location"
+    req1_id = evt1_res["location_request_message_id"]
+    assert req1_id
+    req_interactive = sent_messages[-1]["interactive"]
+    assert req_interactive["type"] == "location_request_message"
+    assert req_interactive["action"]["name"] == "send_location"
+    assert "event venue location" in sent_messages[-1]["message_text"].lower()
+
+    evt1 = db.query(EventReport).filter(EventReport.reference_id == evt1_res["reference_id"]).one()
+    assert evt1.status == "awaiting_location"
+    assert evt1.end_time == "14:00"
+    assert evt1.cleaning_required == "Both (Before & After)"
+    assert evt1.location_request_message_id == req1_id
+
+    # 2. Submit second pending event for same citizen
+    evt2_res = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "interactive",
+        text_body="flow_response",
+        message_id="wamid.flow.native.2",
+        flow_response={
+            "event_type": "Festival",
+            "event_date": expected_date.strftime("%Y-%m-%d"),
+            "start_time": "18:00",
+            "end_time": "22:00",
+            "cleaning_required": "After Event",
+        },
+    )
+    assert evt2_res["status"] == "event_awaiting_location"
+    req2_id = evt2_res["location_request_message_id"]
+    assert req2_id != req1_id
+
+    # 3. Location without context.id when multiple pending -> ambiguous, neither confirmed
+    ambig = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "location",
+        latitude=20.9042,
+        longitude=74.7749,
+        message_id="wamid.loc.ambig",
+    )
+    assert ambig["status"] == "event_location_ambiguous"
+
+    # 4. Invalid out-of-range coordinates with context.id -> rejected, no duplicate event
+    before_count = db.query(EventReport).filter(EventReport.whatsapp_citizen_id == auth_citizen.id).count()
+    bad_coords = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "location",
+        latitude=120.0,
+        longitude=74.7749,
+        message_id="wamid.loc.badcoords",
+        context_message_id=req1_id,
+    )
+    assert bad_coords["status"] == "event_location_invalid"
+    assert db.query(EventReport).filter(EventReport.whatsapp_citizen_id == auth_citizen.id).count() == before_count
+    db.refresh(evt1)
+    assert evt1.status == "awaiting_location"
+    req1_retry_id = evt1.location_request_message_id
+
+    # 5. Valid manual map pin with context.id confirms evt1 (NOT evt2)
+    confirm1 = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "location",
+        latitude=20.9042,
+        longitude=74.7749,
+        location_name="Shivaji Ground",
+        location_address="Station Road, Dhule",
+        message_id="wamid.loc.evt1.ok",
+        context_message_id=req1_retry_id,
+    )
+    assert confirm1["status"] == "event_confirmed"
+    assert confirm1["reference_id"] == evt1.reference_id
+    assert "https://www.google.com/maps?q=20.9042,74.7749" in confirm1["reply"]
+    assert evt1.reference_id in confirm1["reply"]
+    assert "Wedding" in confirm1["reply"]
+    assert "10:00 - 14:00" in confirm1["reply"]
+    assert "Both (Before & After)" in confirm1["reply"]
+    assert "Shivaji Ground" in confirm1["reply"]
+
+    db.refresh(evt1)
+    assert evt1.status == "confirmed"
+    assert evt1.latitude == pytest.approx(20.9042)
+    assert evt1.longitude == pytest.approx(74.7749)
+    assert evt1.location_name == "Shivaji Ground"
+    assert evt1.maps_url == "https://www.google.com/maps?q=20.9042,74.7749"
+    assert evt1.location_message_id == "wamid.loc.evt1.ok"
+
+    # 6. Duplicate webhook delivery of same location message_id is idempotent
+    dup1 = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "location",
+        latitude=20.9042,
+        longitude=74.7749,
+        message_id="wamid.loc.evt1.ok",
+        context_message_id=req1_retry_id,
+    )
+    assert dup1["status"] == "event_confirmed"
+    assert dup1["recovered"] is True
+    assert dup1["reference_id"] == evt1.reference_id
+
+    # 7. GPS coordinates without name/address confirm evt2
+    evt2 = db.query(EventReport).filter(EventReport.reference_id == evt2_res["reference_id"]).one()
+    confirm2 = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "location",
+        latitude=20.9123,
+        longitude=74.7812,
+        message_id="wamid.loc.evt2.ok",
+        context_message_id=req2_id,
+    )
+    assert confirm2["status"] == "event_confirmed"
+    assert confirm2["reference_id"] == evt2.reference_id
+    db.refresh(evt2)
+    assert evt2.status == "confirmed"
+    assert evt2.maps_url == "https://www.google.com/maps?q=20.9123,74.7812"
+
+    # 8. Expired pending event transitions to location_expired
+    evt3 = EventReport(
+        reference_id="EVT-EXPIRED-001",
+        source_message_id="wamid.flow.native.expired",
+        citizen_id=auth_citizen.user_id,
+        whatsapp_citizen_id=auth_citizen.id,
+        category="Rally",
+        event_date=expected_date,
+        event_time="09:00",
+        end_time="11:00",
+        cleaning_required="Not Required",
+        location_address="Pending venue location",
+        status="awaiting_location",
+        location_request_message_id="wamid.out.expired.req",
+        location_expires_at=datetime.now(timezone.utc) - timedelta(minutes=5),
+    )
+    db.add(evt3)
+    db.commit()
+
+    exp_res = WhatsAppService.handle_incoming_message(
+        db,
+        auth_citizen.phone_number,
+        "location",
+        latitude=20.9001,
+        longitude=74.7701,
+        message_id="wamid.loc.expired",
+        context_message_id="wamid.out.expired.req",
+    )
+    assert exp_res["status"] == "event_location_expired"
+    db.refresh(evt3)
+    assert evt3.status == "location_expired"
+
+    # 9. Unmatched location message with unknown context.id does not confirm any event
+    unmatched = WhatsAppService.handle_event_location_submission(
+        db,
+        auth_citizen,
+        latitude=20.9001,
+        longitude=74.7701,
+        message_id="wamid.loc.unmatched",
+        context_message_id="wamid.out.does.not.exist",
+    )
+    assert unmatched is None
+
+
+def test_webhook_location_context_id_confirms_event_report(auth_citizen, monkeypatch, future_event_date, db):
+    import hashlib
+    import hmac
+    import json
+    from datetime import datetime, timedelta, timezone
+    from fastapi.testclient import TestClient
+    from server.main import app
+    from server.utils.config import config
+    from server.models.event_report import EventReport
+
+    expected_date = datetime.strptime(future_event_date, "%d/%m/%Y").date()
+    evt = EventReport(
+        reference_id="EVT-WH-LOC-001",
+        source_message_id="wamid.flow.wh.loc",
+        citizen_id=auth_citizen.user_id,
+        whatsapp_citizen_id=auth_citizen.id,
+        category="Public Gathering",
+        event_date=expected_date,
+        event_time="17:00",
+        end_time="20:00",
+        cleaning_required="Before Event",
+        location_address="Pending venue location",
+        status="awaiting_location",
+        location_request_message_id="wamid.req.wh.001",
+        location_expires_at=datetime.now(timezone.utc) + timedelta(hours=12),
+    )
+    db.add(evt)
+    db.commit()
+
+    monkeypatch.setattr(config, "META_APP_SECRET", "test-meta-secret")
+    body = json.dumps({
+        "entry": [{
+            "changes": [{
+                "value": {
+                    "messages": [{
+                        "id": "wamid.loc.wh.001",
+                        "from": auth_citizen.phone_number,
+                        "type": "location",
+                        "context": {"id": "wamid.req.wh.001"},
+                        "location": {
+                            "latitude": 20.9045,
+                            "longitude": 74.7755,
+                            "name": "Town Hall",
+                            "address": "Agra Road, Dhule",
+                        },
+                    }]
+                }
+            }]
+        }]
+    }).encode("utf-8")
+    sig = "sha256=" + hmac.new(b"test-meta-secret", body, hashlib.sha256).hexdigest()
+    tc = TestClient(app)
+    resp = tc.post("/api/whatsapp/webhook", content=body, headers={"X-Hub-Signature-256": sig})
+    assert resp.status_code == 200
+    assert resp.json()["status"] == "processed"
+
+    db.refresh(evt)
+    assert evt.status == "confirmed"
+    assert evt.latitude == pytest.approx(20.9045)
+    assert evt.longitude == pytest.approx(74.7755)
+    assert evt.maps_url == "https://www.google.com/maps?q=20.9045,74.7755"
+

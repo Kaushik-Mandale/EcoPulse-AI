@@ -479,7 +479,7 @@ def test_runner_applies_real_migrations_on_postgresql(pg_engine):
     assert recorded == ["000"]
 
     applied = apply_pending(pg_engine, migrations)
-    assert applied == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"]
+    assert applied == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014"]
 
     state = status(pg_engine, migrations)
     assert state["baseline"] is True
@@ -489,14 +489,14 @@ def test_runner_applies_real_migrations_on_postgresql(pg_engine):
         rows = connection.execute(
             text(f"SELECT version, method FROM {HISTORY_TABLE} ORDER BY version")
         ).fetchall()
-    assert [row[0] for row in rows] == ["000", "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"]
+    assert [row[0] for row in rows] == ["000", "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014"]
     assert {row[1] for row in rows[1:]} == {"applied"}
 
 
 def test_runner_rerun_is_a_noop_on_postgresql(pg_engine):
     migrations = discover_migrations()
     _reset_with_baseline(pg_engine)
-    assert apply_pending(pg_engine, migrations) == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"]
+    assert apply_pending(pg_engine, migrations) == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014"]
 
     assert apply_pending(pg_engine, migrations) == []
     assert status(pg_engine, migrations)["pending"] == []
@@ -624,7 +624,7 @@ def test_lock_releases_after_successful_run(pg_engine):
 
     applied = apply_pending(pg_engine, discover_migrations())
 
-    assert applied == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"]
+    assert applied == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014"]
     assert _probe_lock() is True
     assert _advisory_lock_count(pg_engine) == 0
 
@@ -672,7 +672,7 @@ def test_lock_does_not_leak_into_pooled_connections(pg_engine):
             assert _advisory_lock_count(pg_engine) == 1
         assert _advisory_lock_count(pg_engine) == 0
 
-    assert apply_pending(pg_engine, migrations) == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"]
+    assert apply_pending(pg_engine, migrations) == ["001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014"]
     assert _probe_lock() is True
     assert _advisory_lock_count(pg_engine) == 0
 
@@ -860,7 +860,7 @@ def test_postgres_fresh_orm_schema_matches_migration_sentinels(pg_engine):
     _ensure_initial_ward_registry(pg_engine)
 
     migrations = discover_migrations()
-    for version in ("001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013"):
+    for version in ("001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012", "013", "014"):
         assert _missing_objects(pg_engine, version) == []
 
     # The supported fresh setup is ORM create_all + initial ward registry seed;
@@ -869,7 +869,8 @@ def test_postgres_fresh_orm_schema_matches_migration_sentinels(pg_engine):
         "000", "001", "002", "003", "004", "005", "006", "007", "008", "009", "010", "011", "012",
     ]
     assert status(pg_engine, migrations)["pending"] == [
-        "013_complaint_duplicate_image_detection"
+        "013_complaint_duplicate_image_detection",
+        "014_event_report_native_location",
     ]
 
 

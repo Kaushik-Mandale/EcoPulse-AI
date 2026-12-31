@@ -366,6 +366,38 @@ SENTINELS = {
             },
         ),
     },
+    "014": {
+        "tables": ("event_reports",),
+        "columns": {
+            "event_reports": {
+                "end_time": {"type": ("VARCHAR",), "length": 8, "nullable": True},
+                "cleaning_required": {"type": ("VARCHAR",), "length": 40, "nullable": True},
+                "location_name": {"type": ("VARCHAR",), "length": 255, "nullable": True},
+                "maps_url": {"type": ("VARCHAR",), "length": 512, "nullable": True},
+                "location_request_message_id": {"type": ("VARCHAR",), "length": 128, "nullable": True},
+                "location_message_id": {"type": ("VARCHAR",), "length": 128, "nullable": True},
+                "location_received_at": {"type": ("TIMESTAMPTZ", "TIMESTAMP", "DATETIME"), "nullable": True},
+                "location_expires_at": {"type": ("TIMESTAMPTZ", "TIMESTAMP", "DATETIME"), "nullable": True},
+            },
+        },
+        "indexes": (
+            {
+                "table": "event_reports",
+                "columns": ("location_request_message_id",),
+                "name": "uq_event_reports_location_request_message_id",
+            },
+            {
+                "table": "event_reports",
+                "columns": ("location_message_id",),
+                "name": "uq_event_reports_location_message_id",
+            },
+            {
+                "table": "event_reports",
+                "columns": ("status",),
+                "name": "ix_event_reports_status",
+            },
+        ),
+    },
     "005": {
         "tables": ("mobile_otp_tokens",),
         "primary_keys": ({"table": "mobile_otp_tokens", "columns": ("id",)},),
@@ -922,6 +954,7 @@ def _execute_script(engine, migration: Migration, *, record_inline: bool = False
                 "011": _apply_sqlite_011,
                 "012": _apply_sqlite_012,
                 "013": _apply_sqlite_013,
+                "014": _apply_sqlite_014,
             }
             handler = sqlite_handlers.get(migration.version)
             if handler is None:
@@ -1122,6 +1155,36 @@ def _apply_sqlite_013(cursor) -> None:
     cursor.execute(
         "CREATE INDEX IF NOT EXISTS ix_complaints_duplicate_of_complaint_id "
         "ON complaints(duplicate_of_complaint_id)"
+    )
+
+
+def _apply_sqlite_014(cursor) -> None:
+    """Apply migration 014's nullable native-location fields to event_reports on SQLite."""
+    if not cursor.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'event_reports'"
+    ).fetchone():
+        raise PrerequisiteError("Migration 014 requires the event_reports table.")
+
+    _sqlite_add_column(cursor, "event_reports", "end_time", "VARCHAR(8)")
+    _sqlite_add_column(cursor, "event_reports", "cleaning_required", "VARCHAR(40)")
+    _sqlite_add_column(cursor, "event_reports", "location_name", "VARCHAR(255)")
+    _sqlite_add_column(cursor, "event_reports", "maps_url", "VARCHAR(512)")
+    _sqlite_add_column(cursor, "event_reports", "location_request_message_id", "VARCHAR(128)")
+    _sqlite_add_column(cursor, "event_reports", "location_message_id", "VARCHAR(128)")
+    _sqlite_add_column(cursor, "event_reports", "location_received_at", "DATETIME")
+    _sqlite_add_column(cursor, "event_reports", "location_expires_at", "DATETIME")
+    cursor.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_event_reports_location_request_message_id "
+        "ON event_reports(location_request_message_id) "
+        "WHERE location_request_message_id IS NOT NULL AND location_request_message_id != ''"
+    )
+    cursor.execute(
+        "CREATE UNIQUE INDEX IF NOT EXISTS uq_event_reports_location_message_id "
+        "ON event_reports(location_message_id) "
+        "WHERE location_message_id IS NOT NULL AND location_message_id != ''"
+    )
+    cursor.execute(
+        "CREATE INDEX IF NOT EXISTS ix_event_reports_status ON event_reports(status)"
     )
 
 
