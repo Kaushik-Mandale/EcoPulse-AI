@@ -169,6 +169,41 @@ class WhatsAppTemplates:
                     "ℹ️ *ही नोंदणी आधीच प्राप्त झाली आहे / Submission Already Recorded*\n\n"
                     "संदर्भ क्र. *#{reference_id}* ची नोंद आधीच जतन केली आहे."
                 ),
+                "event_flow_location_request": (
+                    "तुमच्या कार्यक्रमाचा तपशील प्राप्त झाला आहे! कृपया कार्यक्रमाच्या ठिकाणाचे लोकेशन शेअर करा. "
+                    "तुम्ही तुमचे सध्याचे लोकेशन शेअर करू शकता किंवा नकाशावर ठिकाण निवडू शकता.\n\n"
+                    "Your event details have been received! Please share your event venue location. "
+                    "You can share your current location or select the venue manually on the map."
+                ),
+                "event_flow_location_confirmed": (
+                    "✅ *कार्यक्रम नोंदणी निश्चित झाली! / Event Registration Confirmed!*\n\n"
+                    "🎫 *संदर्भ क्र. / Reference ID:* #{reference_id}\n"
+                    "📂 *प्रकार / Event Type:* {category}\n"
+                    "📅 *दिनांक / Date:* {event_date}\n"
+                    "⏰ *वेळ / Time:* {event_time}\n"
+                    "🧹 *स्वच्छता / Cleaning:* {cleaning}\n"
+                    "📍 *ठिकाण / Venue Location:* {location}\n"
+                    "🗺️ *Google Maps:* {maps_url}\n\n"
+                    "महानगरपालिकेच्या स्वच्छता पथकाला माहिती पाठवली आहे. धन्यवाद! 🌱"
+                ),
+                "event_flow_location_invalid": (
+                    "⚠️ *अवैध लोकेशन प्राप्त झाले / Invalid Location Received*\n\n"
+                    "कृपया या संदेशाला उत्तर देऊन कार्यक्रमाच्या ठिकाणाचे वैध लोकेशन पिन पुन्हा शेअर करा.\n"
+                    "Please share a valid venue location pin again without creating a new event."
+                ),
+                "event_flow_location_expired": (
+                    "⏳ *लोकेशन शेअर करण्याची मुदत संपली / Location Request Expired*\n\n"
+                    "संदर्भ क्र. *#{reference_id}* साठी लोकेशनची मुदत संपली आहे. "
+                    "कृपया मेनूमधून 'कार्यक्रम नियोजन' पुन्हा सबमिट करा."
+                ),
+                "event_flow_location_ambiguous": (
+                    "ℹ️ *एकापेक्षा जास्त प्रलंबित कार्यक्रम आहेत / Multiple Pending Events*\n\n"
+                    "कृपया ज्या कार्यक्रमासाठी लोकेशन द्यायचे आहे, त्या विशिष्ट लोकेशन विनंती संदेशाला उत्तर देऊन लोकेशन शेअर करा."
+                ),
+                "event_flow_location_unmatched": (
+                    "ℹ️ *कोणतीही प्रलंबित कार्यक्रम नोंदणी आढळली नाही / No Matching Pending Event*\n\n"
+                    "कृपया आधी मेनूमधून 'कार्यक्रम नियोजन' फॉर्म सबमिट करा."
+                ),
                 "waste_not_waste_rejected": (
                     "❌ *हा कचऱ्याचा फोटो नाही.* / *Not a Waste Photo*\n\n"
                     "कृपया प्रत्यक्ष कचऱ्याचा, घाणीचा किंवा ओव्हरफ्लो झालेल्या कुंडीचा स्पष्ट फोटो पाठवा."
@@ -457,6 +492,40 @@ class WhatsAppTemplates:
                 "event_flow_duplicate": (
                     "ℹ️ *Submission Already Recorded / ही नोंदणी आधीच प्राप्त झाली आहे*\n\n"
                     "Reference *#{reference_id}* is already saved."
+                ),
+                "event_flow_location_request": (
+                    "Your event details have been received! Please share your event venue location. "
+                    "You can share your current location or select the venue manually on the map.\n\n"
+                    "तुमच्या कार्यक्रमाचा तपशील प्राप्त झाला आहे! कृपया कार्यक्रमाच्या ठिकाणाचे लोकेशन शेअर करा. "
+                    "तुम्ही तुमचे सध्याचे लोकेशन शेअर करू शकता किंवा नकाशावर ठिकाण निवडू शकता."
+                ),
+                "event_flow_location_confirmed": (
+                    "✅ *Event Registration Confirmed! / कार्यक्रम नोंदणी निश्चित झाली!*\n\n"
+                    "🎫 *Reference ID:* #{reference_id}\n"
+                    "📂 *Event Type:* {category}\n"
+                    "📅 *Date:* {event_date}\n"
+                    "⏰ *Time:* {event_time}\n"
+                    "🧹 *Cleaning:* {cleaning}\n"
+                    "📍 *Venue Location:* {location}\n"
+                    "🗺️ *Google Maps:* {maps_url}\n\n"
+                    "The municipal sanitation team has been notified. Thank you! 🌱"
+                ),
+                "event_flow_location_invalid": (
+                    "⚠️ *Invalid Location Received / अवैध लोकेशन प्राप्त झाले*\n\n"
+                    "Please share a valid venue location pin again. No duplicate event was created."
+                ),
+                "event_flow_location_expired": (
+                    "⏳ *Location Request Expired / लोकेशन शेअर करण्याची मुदत संपली*\n\n"
+                    "The location window for reference *#{reference_id}* has expired. "
+                    "Please submit Event Planning again from the menu."
+                ),
+                "event_flow_location_ambiguous": (
+                    "ℹ️ *Multiple Pending Events / एकापेक्षा जास्त प्रलंबित कार्यक्रम आहेत*\n\n"
+                    "Please reply directly to the specific location request message for the event you are updating."
+                ),
+                "event_flow_location_unmatched": (
+                    "ℹ️ *No Matching Pending Event / कोणतीही प्रलंबित कार्यक्रम नोंदणी आढळली नाही*\n\n"
+                    "Please submit the Event Planning form from the menu first."
                 ),
                 "waste_not_waste_rejected": (
                     "❌ *Not a Waste Photo* / *हा कचऱ्याचा फोटो नाही.*\n\n"

@@ -88,7 +88,7 @@ def test_repository_migrations_are_discovered_in_order():
 
     assert [m.version for m in migrations] == [
         "001", "002", "003", "004", "005", "006", "007", "008", "009",
-        "010", "011", "012", "013",
+        "010", "011", "012", "013", "014",
     ]
     assert all(m.checksum for m in migrations)
 
@@ -216,7 +216,10 @@ def test_adopt_records_existing_schema_without_ddl(engine):
 
     state = status(engine)
     assert state["baseline"] is True
-    assert state["pending"] == ["013_complaint_duplicate_image_detection"]
+    assert state["pending"] == [
+        "013_complaint_duplicate_image_detection",
+        "014_event_report_native_location",
+    ]
 
 
 def test_adopt_verification_detects_missing_sentinel_objects(engine):
@@ -420,7 +423,7 @@ def test_diagnose_reports_present_but_unrecorded_objects(engine):
         ("present_but_unrecorded", "007"), ("present_but_unrecorded", "008"),
         ("present_but_unrecorded", "009"), ("present_but_unrecorded", "010"),
         ("present_but_unrecorded", "011"), ("present_but_unrecorded", "012"),
-        ("present_but_unrecorded", "013")
+        ("present_but_unrecorded", "013"), ("present_but_unrecorded", "014"),
     ]
 
 
@@ -523,7 +526,7 @@ def test_cli_check_passes_on_a_clean_adopted_schema(engine):
     _ensure_initial_ward_registry(engine)
     url = str(engine.url)
 
-    assert migrate.main(["adopt", "--through", "013", "--yes", "--authorize-disposable-target",
+    assert migrate.main(["adopt", "--through", "014", "--yes", "--authorize-disposable-target",
                          "DISPOSABLE", "--url", url]) == 0
     assert migrate.main(["check", "--url", url]) == 0
 

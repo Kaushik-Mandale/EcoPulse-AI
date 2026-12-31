@@ -147,9 +147,20 @@ def get_admin_event_reports(
             "category": r.category,
             "event_date": r.event_date.isoformat() if r.event_date else None,
             "event_time": r.event_time,
+            "end_time": r.end_time,
+            "cleaning_required": r.cleaning_required,
             "location_address": r.location_address,
+            "location_name": r.location_name,
             "latitude": r.latitude,
             "longitude": r.longitude,
+            "maps_url": r.maps_url or (
+                f"https://www.google.com/maps?q={r.latitude},{r.longitude}"
+                if r.latitude is not None and r.longitude is not None
+                else None
+            ),
+            "location_pending": r.status == "awaiting_location",
+            "location_received_at": r.location_received_at.isoformat() if r.location_received_at else None,
+            "location_expires_at": r.location_expires_at.isoformat() if r.location_expires_at else None,
             "status": r.status,
             "created_at": r.created_at.isoformat() if r.created_at else None,
         }
