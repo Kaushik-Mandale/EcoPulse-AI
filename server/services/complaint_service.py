@@ -434,11 +434,12 @@ class ComplaintService:
                     db,
                     image_sha256=img_sha256,
                     image_phash=img_phash,
+                    image_bytes=img_bytes,
                     latitude=payload.latitude,
                     longitude=payload.longitude,
                     location_address=payload.location,
                     category=payload.type,
-                ) if (img_sha256 or img_phash) else None
+                ) if (img_sha256 or img_phash or img_bytes) else None
                 is_linked = bool(
                     dup_result and dup_result.action == "link" and dup_result.matched_complaint is not None
                 )

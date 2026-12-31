@@ -964,3 +964,276 @@ def test_whatsapp_early_duplicate_hint_recorded_without_rejecting_before_locatio
     db.refresh(citizen)
     pending = json.loads(citizen.pending_complaint_data)
     assert pending["early_duplicate_hint"]["matched_complaint_id"] == canonical.id
+
+
+def _make_textured_scene_bytes(seed: int = 42, size=(640, 480)) -> bytes:
+    """Create a deterministic high-texture JPEG scene for ORB/pHash M2 tests."""
+    import io as _io
+    import numpy as _np
+    from PIL import Image as _Image, ImageDraw as _Draw
+
+    rng = _np.random.default_rng(seed)
+    img = _Image.new("RGB", size, (180, 175, 165))
+    draw = _Draw.Draw(img)
+    for _ in range(40):
+        x0 = int(rng.integers(0, size[0] - 60))
+        y0 = int(rng.integers(0, size[1] - 60))
+        x1 = x0 + int(rng.integers(20, 110))
+        y1 = y0 + int(rng.integers(20, 90))
+        col = tuple(int(c) for c in rng.integers(30, 230, size=3))
+        if rng.random() > 0.5:
+            draw.rectangle([x0, y0, x1, y1], fill=col, outline=(20, 20, 20))
+        else:
+            draw.ellipse([x0, y0, x1, y1], fill=col, outline=(40, 40, 40))
+    buf = _io.BytesIO()
+    img.save(buf, format="JPEG", quality=92)
+    return buf.getvalue()
+
+
+def test_m2_exif_transpose_normalizes_phash():
+    """EXIF-rotated photo matches the upright photo's pHash after normalization."""
+    import io as _io
+    from PIL import Image as _Image
+    from server.services.duplicate_image_service import compute_phash, phash_hamming_distance
+
+    upright = _Image.open(_io.BytesIO(_make_textured_scene_bytes(seed=55)))
+    buf_up = _io.BytesIO()
+    upright.save(buf_up, format="JPEG", quality=92)
+    up_bytes = buf_up.getvalue()
+
+    # Rotate pixels 90 deg CCW and set EXIF Orientation=6 (rotate 90 deg CW on display)
+    rotated_raw = upright.rotate(90, expand=True)
+    exif = rotated_raw.getexif()
+    exif[274] = 6  # Orientation tag
+    buf_rot = _io.BytesIO()
+    rotated_raw.save(buf_rot, format="JPEG", quality=92, exif=exif.tobytes())
+    exif_bytes = buf_rot.getvalue()
+
+    h_up = compute_phash(up_bytes)
+    h_ex = compute_phash(exif_bytes)
+    assert h_up is not None and h_ex is not None
+    assert phash_hamming_distance(h_up, h_ex) <= 2
+
+
+def test_m2_brightness_transforms_match_phash():
+    """Brightness +40% and -35% match within existing pHash threshold."""
+    import io as _io
+    from PIL import Image as _Image, ImageEnhance as _Enhance
+    from server.services.duplicate_image_service import compute_phash, phash_hamming_distance
+
+    base_bytes = _make_textured_scene_bytes(seed=61)
+    base_img = _Image.open(_io.BytesIO(base_bytes))
+    base_ph = compute_phash(base_bytes)
+
+    for factor in (1.4, 0.65):
+        buf = _io.BytesIO()
+        _Enhance.Brightness(base_img).enhance(factor).save(buf, format="JPEG", quality=90)
+        ph = compute_phash(buf.getvalue())
+        assert ph is not None
+        assert phash_hamming_distance(base_ph, ph) <= 10
+
+
+def test_m2_orb_detects_crops_and_rotations_as_review_only(db, citizen):
+    """M2 ORB detects 25%/35% crop and 15/90 deg rotation as review-only (never auto-link)."""
+    import io as _io
+    from PIL import Image as _Image
+
+    base_bytes = _make_textured_scene_bytes(seed=42, size=(640, 480))
+    base_img = _Image.open(_io.BytesIO(base_bytes))
+    base_sha, base_ph = compute_image_hashes(base_bytes)
+
+    canonical = Complaint(
+        tracking_number="EP-M2-ORB-001",
+        citizen_id=citizen.user_id,
+        whatsapp_citizen_id=citizen.id,
+        ward="Ward 12",
+        location_address="Station Road, Dhule",
+        latitude=20.9042,
+        longitude=74.7749,
+        waste_type="Mixed Municipal Waste",
+        description="M2 ORB canonical",
+        image_url="r2:complaints/m2_canonical.jpg",
+        image_sha256=base_sha,
+        image_phash=base_ph,
+        status="Pending",
+    )
+    db.add(canonical)
+    db.commit()
+
+    def _to_jpg(img):
+        b = _io.BytesIO()
+        img.save(b, format="JPEG", quality=90)
+        return b.getvalue()
+
+    transforms = {
+        "crop_25": _to_jpg(base_img.crop((80, 60, 560, 420))),
+        "crop_35": _to_jpg(base_img.crop((112, 84, 528, 396))),
+        "rotate_15": _to_jpg(base_img.rotate(15, expand=False)),
+        "rotate_90": _to_jpg(base_img.rotate(90, expand=True)),
+    }
+    store = {"r2:complaints/m2_canonical.jpg": base_bytes}
+
+    for name, q_bytes in transforms.items():
+        q_sha, q_ph = compute_image_hashes(q_bytes)
+        # 1. Feature flag disabled -> ORB must NOT trigger
+        res_off = find_duplicate_complaint(
+            db,
+            image_sha256=q_sha,
+            image_phash=q_ph,
+            image_bytes=q_bytes,
+            latitude=20.9042,
+            longitude=74.7749,
+            category="Mixed Municipal Waste",
+            orb_enabled=False,
+            candidate_bytes_loader=store.get,
+        )
+        assert res_off.action == "none", f"{name} should not match when ORB is disabled"
+
+        # 2. Feature flag enabled -> conservative review-only match
+        res_on = find_duplicate_complaint(
+            db,
+            image_sha256=q_sha,
+            image_phash=q_ph,
+            image_bytes=q_bytes,
+            latitude=20.9042,
+            longitude=74.7749,
+            category="Mixed Municipal Waste",
+            orb_enabled=True,
+            candidate_bytes_loader=store.get,
+        )
+        assert res_on.match_type == "orb_feature", f"{name} expected orb_feature, got {res_on}"
+        assert res_on.action == "review", f"{name} must stay review-only"
+        assert res_on.matched_complaint.id == canonical.id
+        assert res_on.orb_inliers is not None and res_on.orb_inliers >= 15
+
+
+def test_m2_orb_rejects_unrelated_distinct_and_distant_and_preserves_tier12(db, citizen):
+    """Unrelated/distinct scenes and >250m locations do not match; Tier 1/2 stay authoritative."""
+    import io as _io
+    from PIL import Image as _Image
+
+    base_bytes = _make_textured_scene_bytes(seed=73, size=(640, 480))
+    distinct_bytes = _make_textured_scene_bytes(seed=199, size=(640, 480))
+    cropped_bytes = _io.BytesIO()
+    _Image.open(_io.BytesIO(base_bytes)).crop((80, 60, 560, 420)).save(cropped_bytes, format="JPEG", quality=90)
+    cropped_bytes = cropped_bytes.getvalue()
+
+    base_sha, base_ph = compute_image_hashes(base_bytes)
+    canonical = Complaint(
+        tracking_number="EP-M2-SAFE-001",
+        citizen_id=citizen.user_id,
+        whatsapp_citizen_id=citizen.id,
+        ward="Ward 12",
+        location_address="Agra Road, Dhule",
+        latitude=20.9200,
+        longitude=74.7900,
+        waste_type="Mixed Municipal Waste",
+        description="M2 safety canonical",
+        image_url="r2:complaints/m2_safe.jpg",
+        image_sha256=base_sha,
+        image_phash=base_ph,
+        status="Pending",
+    )
+    db.add(canonical)
+    db.commit()
+    store = {"r2:complaints/m2_safe.jpg": base_bytes}
+
+    # Unrelated / distinct scene at same location -> none
+    d_sha, d_ph = compute_image_hashes(distinct_bytes)
+    res_dist = find_duplicate_complaint(
+        db,
+        image_sha256=d_sha,
+        image_phash=d_ph,
+        image_bytes=distinct_bytes,
+        latitude=20.9200,
+        longitude=74.7900,
+        category="Mixed Municipal Waste",
+        orb_enabled=True,
+        candidate_bytes_loader=store.get,
+    )
+    assert res_dist.action == "none"
+
+    # Transformed duplicate beyond 250m -> not matched by ORB
+    c_sha, c_ph = compute_image_hashes(cropped_bytes)
+    res_far = find_duplicate_complaint(
+        db,
+        image_sha256=c_sha,
+        image_phash=c_ph,
+        image_bytes=cropped_bytes,
+        latitude=20.9600,
+        longitude=74.8400,
+        category="Mixed Municipal Waste",
+        orb_enabled=True,
+        candidate_bytes_loader=store.get,
+    )
+    assert res_far.action == "none"
+
+    # Exact SHA-256 must NOT be overridden by ORB
+    res_exact = find_duplicate_complaint(
+        db,
+        image_sha256=base_sha,
+        image_phash=base_ph,
+        image_bytes=base_bytes,
+        latitude=20.9200,
+        longitude=74.7900,
+        category="Mixed Municipal Waste",
+        orb_enabled=True,
+        candidate_bytes_loader=lambda _ref: (_ for _ in ()).throw(AssertionError("ORB must not run on SHA hit")),
+    )
+    assert res_exact.match_type == "exact_sha256"
+    assert res_exact.action == "link"
+
+    # Candidate fetch failure (returns None) degrades gracefully
+    res_r2_fail = find_duplicate_complaint(
+        db,
+        image_sha256=c_sha,
+        image_phash=c_ph,
+        image_bytes=cropped_bytes,
+        latitude=20.9200,
+        longitude=74.7900,
+        category="Mixed Municipal Waste",
+        orb_enabled=True,
+        candidate_bytes_loader=lambda _ref: None,
+    )
+    assert res_r2_fail.action == "none"
+
+    # Empty / invalid image bytes degrade gracefully
+    res_empty = find_duplicate_complaint(
+        db,
+        image_sha256=None,
+        image_phash=None,
+        image_bytes=b"",
+        latitude=20.9200,
+        longitude=74.7900,
+        orb_enabled=True,
+    )
+    assert res_empty.action == "none"
+
+
+def test_m2_orb_graceful_fallback_when_opencv_missing(db, citizen, monkeypatch):
+    """When OpenCV is unavailable, find_duplicate_complaint falls back to SHA-256/pHash cleanly."""
+    from server.services import duplicate_image_service as dis
+
+    monkeypatch.setattr(dis, "_load_cv2_and_numpy", lambda: (None, None))
+    base_bytes = _make_textured_scene_bytes(seed=88, size=(320, 240))
+    base_sha, base_ph = compute_image_hashes(base_bytes)
+
+    res = find_duplicate_complaint(
+        db,
+        image_sha256=base_sha,
+        image_phash=base_ph,
+        image_bytes=base_bytes,
+        latitude=20.9042,
+        longitude=74.7749,
+        orb_enabled=True,
+    )
+    assert res.action == "none"
+
+
+def test_m2_orb_default_config_is_disabled_and_caps_candidates():
+    """Verify safe defaults: ORB disabled by default, min_inliers >= 15, max_candidates == 10."""
+    from server.utils.config import config
+
+    assert config.DUPLICATE_IMAGE_ORB_ENABLED is False
+    assert config.DUPLICATE_IMAGE_ORB_MIN_INLIERS >= 15
+    assert config.DUPLICATE_IMAGE_ORB_MAX_CANDIDATES == 10

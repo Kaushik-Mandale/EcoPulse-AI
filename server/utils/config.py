@@ -144,6 +144,27 @@ class Config:
         self.DUPLICATE_IMAGE_WINDOW_DAYS: int = int(os.getenv("DUPLICATE_IMAGE_WINDOW_DAYS", "30"))
         self.DUPLICATE_IMAGE_PHASH_THRESHOLD: int = int(os.getenv("DUPLICATE_IMAGE_PHASH_THRESHOLD", "10"))
         self.DUPLICATE_IMAGE_DISTANCE_METERS: float = float(os.getenv("DUPLICATE_IMAGE_DISTANCE_METERS", "250"))
+        self.DUPLICATE_IMAGE_ORB_ENABLED: bool = (
+            os.getenv("DUPLICATE_IMAGE_ORB_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
+        )
+        try:
+            self.DUPLICATE_IMAGE_ORB_MIN_MATCHES: int = max(
+                4, int(os.getenv("DUPLICATE_IMAGE_ORB_MIN_MATCHES", "25"))
+            )
+        except (ValueError, TypeError):
+            self.DUPLICATE_IMAGE_ORB_MIN_MATCHES = 25
+        try:
+            self.DUPLICATE_IMAGE_ORB_MIN_INLIERS: int = max(
+                4, int(os.getenv("DUPLICATE_IMAGE_ORB_MIN_INLIERS", "15"))
+            )
+        except (ValueError, TypeError):
+            self.DUPLICATE_IMAGE_ORB_MIN_INLIERS = 15
+        try:
+            self.DUPLICATE_IMAGE_ORB_MAX_CANDIDATES: int = min(
+                50, max(1, int(os.getenv("DUPLICATE_IMAGE_ORB_MAX_CANDIDATES", "10")))
+            )
+        except (ValueError, TypeError):
+            self.DUPLICATE_IMAGE_ORB_MAX_CANDIDATES = 10
         self.WHATSAPP_EVENT_FLOW_ID: str = os.getenv("WHATSAPP_EVENT_FLOW_ID", "1766727588136722").strip()
         self.WHATSAPP_EVENT_FLOW_MODE: str = os.getenv("WHATSAPP_EVENT_FLOW_MODE", "published").strip().lower()
         self.WHATSAPP_EVENT_FLOW_ACTION: str = os.getenv("WHATSAPP_EVENT_FLOW_ACTION", "navigate").strip().lower()

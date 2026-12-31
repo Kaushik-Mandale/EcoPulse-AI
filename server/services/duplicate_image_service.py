@@ -6,7 +6,7 @@ import io
 import logging
 import math
 import struct
-from typing import Optional
+from typing import Callable, Optional
 import warnings
 
 from sqlalchemy import func, text
@@ -24,15 +24,23 @@ TERMINAL_COMPLAINT_STATUSES = frozenset({"completed", "resolved", "closed", "rej
 # Conservative pixel cap (25 MP) to guard against decompression bombs in pHash decoding.
 MAX_PHASH_IMAGE_PIXELS = 25_000_000
 
+# Secondary ORB feature-matching limits (Render free-tier friendly).
+MAX_ORB_DIMENSION = 640
+ORB_NFEATURES = 500
+ORB_LOWE_RATIO = 0.75
+ORB_RANSAC_REPROJ_THRESHOLD = 5.0
+
 
 @dataclass(frozen=True)
 class DuplicateMatchResult:
     """Result of checking a candidate submission against recent canonical complaints."""
 
-    match_type: Optional[str] = None          # "exact_sha256" | "probable_phash" | None
+    match_type: Optional[str] = None          # "exact_sha256" | "probable_phash" | "orb_feature" | None
     action: str = "none"                      # "link" | "review" | "none"
     matched_complaint: Optional[Complaint] = None
     phash_distance: Optional[int] = None
+    orb_good_matches: Optional[int] = None
+    orb_inliers: Optional[int] = None
 
 
 def compute_sha256(content: Optional[bytes]) -> Optional[str]:
@@ -52,7 +60,7 @@ def compute_phash(content: Optional[bytes]) -> Optional[str]:
     if not content:
         return None
     try:
-        from PIL import Image
+        from PIL import Image, ImageOps
         import imagehash
 
         with warnings.catch_warnings():
@@ -66,6 +74,13 @@ def compute_phash(content: Optional[bytes]) -> Optional[str]:
                         height,
                     )
                     return None
+                try:
+                    img = ImageOps.exif_transpose(img)
+                except Exception as exif_exc:
+                    logger.warning(
+                        "[DUPLICATE CHECK] Ignoring malformed EXIF metadata (%s).",
+                        type(exif_exc).__name__,
+                    )
                 rgb_img = img.convert("RGB")
                 return str(imagehash.phash(rgb_img))
     except Exception as exc:
@@ -181,11 +196,148 @@ def locations_match(
     return None
 
 
+def _load_cv2_and_numpy():
+    """Lazy-import OpenCV and NumPy; returns (None, None) if unavailable."""
+    try:
+        import cv2  # type: ignore
+        import numpy as np  # type: ignore
+        return cv2, np
+    except ImportError:
+        logger.info("[DUPLICATE CHECK] OpenCV/NumPy unavailable; ORB similarity skipped.")
+        return None, None
+
+
+def _decode_gray_resized(cv2, np, content: bytes, max_dim: int = MAX_ORB_DIMENSION):
+    """Decode bytes to grayscale uint8 array downscaled so max(h, w) <= max_dim."""
+    if not content or not isinstance(content, (bytes, bytearray)):
+        return None
+    buf = np.frombuffer(bytes(content), dtype=np.uint8)
+    gray = cv2.imdecode(buf, cv2.IMREAD_GRAYSCALE)
+    if gray is None or gray.size == 0:
+        return None
+    height, width = gray.shape[:2]
+    if height <= 0 or width <= 0 or (height * width) > MAX_PHASH_IMAGE_PIXELS:
+        return None
+    longest = max(height, width)
+    if longest > max_dim:
+        scale = float(max_dim) / float(longest)
+        new_w = max(1, int(round(width * scale)))
+        new_h = max(1, int(round(height * scale)))
+        gray = cv2.resize(gray, (new_w, new_h), interpolation=cv2.INTER_AREA)
+    return gray
+
+
+def _extract_orb_features(cv2, np, content: bytes):
+    """Return (keypoints, descriptors) for image bytes, or (None, None) on failure."""
+    gray = _decode_gray_resized(cv2, np, content)
+    if gray is None:
+        return None, None
+    orb = cv2.ORB_create(nfeatures=ORB_NFEATURES)
+    keypoints, descriptors = orb.detectAndCompute(gray, None)
+    if not keypoints or descriptors is None or len(keypoints) < 4:
+        return None, None
+    return keypoints, descriptors
+
+
+def compute_orb_similarity(
+    image_bytes_a: Optional[bytes],
+    image_bytes_b: Optional[bytes],
+    *,
+    lowe_ratio: float = ORB_LOWE_RATIO,
+    ransac_threshold: float = ORB_RANSAC_REPROJ_THRESHOLD,
+) -> tuple[int, int]:
+    """Compare two images with ORB + Lowe ratio + RANSAC homography.
+
+    Returns ``(good_matches, inliers)``. Returns ``(0, 0)`` if OpenCV is
+    unavailable, either image is invalid, or homography estimation fails.
+    """
+    if not image_bytes_a or not image_bytes_b:
+        return 0, 0
+    cv2, np = _load_cv2_and_numpy()
+    if cv2 is None or np is None:
+        return 0, 0
+    try:
+        kp1, des1 = _extract_orb_features(cv2, np, image_bytes_a)
+        kp2, des2 = _extract_orb_features(cv2, np, image_bytes_b)
+        if des1 is None or des2 is None or len(kp1) < 4 or len(kp2) < 4:
+            return 0, 0
+
+        matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
+        raw_matches = matcher.knnMatch(des1, des2, k=2)
+        good_matches = [
+            m
+            for pair in raw_matches
+            if len(pair) == 2
+            for m, n in (pair,)
+            if m.distance < lowe_ratio * n.distance
+        ]
+        good_count = len(good_matches)
+        if good_count < 4:
+            return good_count, 0
+
+        src_pts = np.float32([kp1[m.queryIdx].pt for m in good_matches]).reshape(-1, 1, 2)
+        dst_pts = np.float32([kp2[m.trainIdx].pt for m in good_matches]).reshape(-1, 1, 2)
+        homography, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, ransac_threshold)
+        if homography is None or mask is None:
+            return good_count, 0
+        inliers = int(mask.ravel().sum())
+        return good_count, inliers
+    except Exception as exc:
+        logger.warning("[DUPLICATE CHECK] ORB comparison failed (%s).", type(exc).__name__)
+        return 0, 0
+
+
+def _default_candidate_bytes_loader(image_url: Optional[str]) -> Optional[bytes]:
+    """Load bounded trusted bytes for an existing complaint's private R2 or inline image."""
+    if not image_url or not isinstance(image_url, str):
+        return None
+    trimmed = image_url.strip()
+    if trimmed.startswith("data:image/") and ";base64," in trimmed:
+        import base64
+        try:
+            _, b64_data = trimmed.split(";base64,", 1)
+            raw = base64.b64decode(b64_data, validate=True)
+            if not raw or len(raw) > config.MAX_UPLOAD_SIZE:
+                return None
+            return raw
+        except Exception:
+            return None
+
+    from server.services.media_storage import (
+        MediaObjectNotFoundError,
+        R2MediaStorage,
+        UnsupportedMediaReferenceError,
+        get_media_storage,
+        normalize_complaint_image_reference,
+    )
+
+    if not trimmed.startswith(R2MediaStorage.REF_PREFIX):
+        return None
+    try:
+        storage = get_media_storage()
+        if not isinstance(storage, R2MediaStorage):
+            return None
+        stable_ref = normalize_complaint_image_reference(trimmed, max_length=512)
+        content = storage.get_object(stable_ref)
+    except (MediaObjectNotFoundError, UnsupportedMediaReferenceError):
+        return None
+    except Exception as exc:
+        logger.warning(
+            "[DUPLICATE CHECK] Could not fetch candidate image for ORB (%s).",
+            type(exc).__name__,
+        )
+        return None
+    if not isinstance(content, (bytes, bytearray)) or not content or len(content) > config.MAX_UPLOAD_SIZE:
+        return None
+    return bytes(content)
+
+
 def find_duplicate_complaint(
     db: Session,
     *,
     image_sha256: Optional[str] = None,
     image_phash: Optional[str] = None,
+    image_bytes: Optional[bytes] = None,
     latitude: Optional[float] = None,
     longitude: Optional[float] = None,
     location_address: Optional[str] = None,
@@ -194,16 +346,24 @@ def find_duplicate_complaint(
     phash_threshold: Optional[int] = None,
     max_distance_meters: Optional[float] = None,
     exclude_complaint_id: Optional[int] = None,
+    orb_enabled: Optional[bool] = None,
+    orb_min_matches: Optional[int] = None,
+    orb_min_inliers: Optional[int] = None,
+    orb_max_candidates: Optional[int] = None,
+    candidate_bytes_loader: Optional[Callable[[str], Optional[bytes]]] = None,
 ) -> DuplicateMatchResult:
-    """Check for exact SHA-256 or probable pHash duplicates within the configured window.
+    """Check for exact SHA-256, probable pHash, or optional ORB duplicates within the window.
 
     Only canonical complaints (duplicate_of_complaint_id IS NULL) are matched so
     duplicate chains collapse onto the earliest incident.
     Uses row-level locking on PostgreSQL to keep concurrent duplicate checks safe.
+    ORB runs only as a conservative ``review``-only fallback when enabled, SHA-256
+    and pHash both miss, candidate bytes are provided, and location is known.
     """
     norm_sha = (image_sha256 or "").strip().lower() or None
     norm_phash = (image_phash or "").strip().lower() or None
-    if not norm_sha and not norm_phash:
+    has_query_bytes = isinstance(image_bytes, (bytes, bytearray)) and len(image_bytes) > 0
+    if not norm_sha and not norm_phash and not has_query_bytes:
         return DuplicateMatchResult()
 
     effective_window = window_days if window_days is not None else max(1, int(config.DUPLICATE_IMAGE_WINDOW_DAYS))
@@ -300,5 +460,89 @@ def find_duplicate_complaint(
                 matched_complaint=best_match,
                 phash_distance=best_dist,
             )
+
+    # 3. Optional secondary ORB feature matching (conservative review-only fallback).
+    effective_orb_enabled = (
+        bool(orb_enabled)
+        if orb_enabled is not None
+        else bool(getattr(config, "DUPLICATE_IMAGE_ORB_ENABLED", False))
+    )
+    has_known_location = (
+        (latitude is not None and longitude is not None)
+        or bool((location_address or "").strip())
+    )
+    if effective_orb_enabled and has_query_bytes and has_known_location:
+        cv2, np = _load_cv2_and_numpy()
+        if cv2 is not None and np is not None:
+            effective_min_matches = max(
+                4,
+                int(
+                    orb_min_matches
+                    if orb_min_matches is not None
+                    else getattr(config, "DUPLICATE_IMAGE_ORB_MIN_MATCHES", 25)
+                ),
+            )
+            effective_min_inliers = max(
+                4,
+                int(
+                    orb_min_inliers
+                    if orb_min_inliers is not None
+                    else getattr(config, "DUPLICATE_IMAGE_ORB_MIN_INLIERS", 15)
+                ),
+            )
+            effective_max_candidates = min(
+                50,
+                max(
+                    1,
+                    int(
+                        orb_max_candidates
+                        if orb_max_candidates is not None
+                        else getattr(config, "DUPLICATE_IMAGE_ORB_MAX_CANDIDATES", 10)
+                    ),
+                ),
+            )
+            loader = candidate_bytes_loader or _default_candidate_bytes_loader
+
+            orb_q = (
+                db.query(Complaint)
+                .filter(*base_filters, Complaint.image_url.is_not(None))
+                .order_by(Complaint.created_at.desc(), Complaint.id.desc())
+            )
+            if is_postgres:
+                orb_q = orb_q.with_for_update()
+
+            nearby_candidates: list[Complaint] = []
+            for cand in orb_q.all():
+                if locations_match(
+                    latitude, longitude, location_address,
+                    cand.latitude, cand.longitude, cand.location_address,
+                    effective_distance,
+                ) is True:
+                    nearby_candidates.append(cand)
+                    if len(nearby_candidates) >= effective_max_candidates:
+                        break
+
+            best_orb_match: Optional[Complaint] = None
+            best_good = 0
+            best_inliers = 0
+            for cand in nearby_candidates:
+                cand_bytes = loader(cand.image_url)
+                if not cand_bytes:
+                    continue
+                good_count, inliers = compute_orb_similarity(bytes(image_bytes), cand_bytes)
+                if good_count >= effective_min_matches and inliers >= effective_min_inliers:
+                    if inliers > best_inliers or (inliers == best_inliers and good_count > best_good):
+                        best_orb_match = cand
+                        best_good = good_count
+                        best_inliers = inliers
+
+            if best_orb_match is not None:
+                return DuplicateMatchResult(
+                    match_type="orb_feature",
+                    action="review",
+                    matched_complaint=best_orb_match,
+                    orb_good_matches=best_good,
+                    orb_inliers=best_inliers,
+                )
 
     return DuplicateMatchResult()

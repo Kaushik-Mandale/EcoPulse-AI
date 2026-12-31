@@ -2791,6 +2791,19 @@ class WhatsAppService:
             _base_driver_display = driver_display
             img_sha256 = pending.get("sha256")
             img_phash = pending.get("phash")
+            wa_orb_bytes: Optional[bytes] = None
+            if getattr(config, "DUPLICATE_IMAGE_ORB_ENABLED", False) and image_url:
+                try:
+                    storage = get_media_storage()
+                    if hasattr(storage, "get_object"):
+                        fetched = storage.get_object(image_url)
+                        if isinstance(fetched, (bytes, bytearray)) and 0 < len(fetched) <= config.MAX_UPLOAD_SIZE:
+                            wa_orb_bytes = bytes(fetched)
+                except Exception as orb_fetch_exc:
+                    logger.warning(
+                        "[WHATSAPP COMPLAINT] Could not fetch image bytes for ORB check (%s).",
+                        type(orb_fetch_exc).__name__,
+                    )
             for _attempt in range(_WA_MAX_RETRIES):
                 ticket_num = _generate_whatsapp_tracking_id(complaint_ward or "0")
                 driver_display = _base_driver_display
@@ -2801,6 +2814,7 @@ class WhatsAppService:
                         db,
                         image_sha256=img_sha256,
                         image_phash=img_phash,
+                        image_bytes=wa_orb_bytes,
                         latitude=lat_val,
                         longitude=lng_val,
                         location_address=location_address,
