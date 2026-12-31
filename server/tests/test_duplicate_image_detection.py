@@ -692,3 +692,275 @@ def test_cross_channel_citizen_portal_to_whatsapp_duplicate_detection(db, citize
     assert c_comp.duplicate_match_type == "probable_phash"
     assert c_comp.duplicate_review_status == "linked_duplicate"
     assert "+20 EcoCoins" not in res_comp["reply"]
+
+
+def test_cross_channel_r2_upload_portal_and_whatsapp_bidirectional(db, citizen, sent_messages):
+    """M1: Server-side R2 hashing enables bidirectional Portal <-> WhatsApp duplicate detection."""
+    import io
+    from fastapi import HTTPException
+    from server.schemas.complaint import ComplaintCreate
+    from server.services.complaint_service import ComplaintService
+    from server.services.media_storage import (
+        R2MediaStorage,
+        get_media_storage,
+        set_media_storage,
+    )
+
+    class _FakeS3:
+        def __init__(self):
+            self.objects: dict[str, bytes] = {}
+            self.fail_get = False
+
+        def put_object(self, Bucket, Key, Body, ContentType):
+            self.objects[Key] = Body
+
+        def get_object(self, Bucket, Key):
+            if self.fail_get:
+                raise RuntimeError("simulated R2 timeout")
+            if Key not in self.objects:
+                err = Exception("NotFound")
+                err.response = {"Error": {"Code": "NoSuchKey"}, "ResponseMetadata": {"HTTPStatusCode": 404}}
+                raise err
+            return {"Body": io.BytesIO(self.objects[Key])}
+
+    fake_s3 = _FakeS3()
+    fake_storage = R2MediaStorage(
+        account_id="testacct",
+        bucket_name="testbucket",
+        access_key_id="testkey",
+        secret_access_key="testsecret",
+        s3_client=fake_s3,
+    )
+    previous = None
+    try:
+        try:
+            previous = get_media_storage()
+        except RuntimeError:
+            previous = None
+        set_media_storage(fake_storage)
+
+        def _unique_pattern_bytes(*, seed: int, size=(256, 256), quality=92) -> bytes:
+            import io as _io
+            from PIL import Image as _Image, ImageDraw as _Draw
+            img = _Image.new("RGB", (256, 256), (seed % 200, (seed * 3) % 200, (seed * 7) % 200))
+            d = _Draw.Draw(img)
+            d.rectangle([seed % 80, 20, 120 + (seed % 60), 220], fill=(240, 240 - (seed % 100), 30))
+            d.ellipse([100, seed % 90, 230, 160 + (seed % 70)], fill=(20, 180, 220))
+            if size != (256, 256):
+                img = img.resize(size)
+            buf = _io.BytesIO()
+            img.save(buf, format="JPEG", quality=quality)
+            return buf.getvalue()
+
+        original_bytes = _unique_pattern_bytes(seed=101, size=(256, 256), quality=92)
+        resized_bytes = _unique_pattern_bytes(seed=101, size=(128, 128), quality=90)
+        compressed_bytes = _unique_pattern_bytes(seed=101, size=(256, 256), quality=40)
+        different_bytes = _unique_pattern_bytes(seed=212, size=(256, 256), quality=92)
+
+        ref_orig = fake_storage.save_image(original_bytes, ".jpg", "image/jpeg")
+        ref_resized = fake_storage.save_image(resized_bytes, ".jpg", "image/jpeg")
+        ref_comp = fake_storage.save_image(compressed_bytes, ".jpg", "image/jpeg")
+        ref_diff = fake_storage.save_image(different_bytes, ".jpg", "image/jpeg")
+
+        sha_o, phash_o = compute_image_hashes(original_bytes)
+        sha_r, phash_r = compute_image_hashes(resized_bytes)
+
+        # 1. Portal R2 upload creates canonical complaint WITH trusted server-side hashes
+        portal_canonical = ComplaintService.create_complaint(
+            db,
+            ComplaintCreate(
+                location="Agra Road, Dhule",
+                ward="Ward 12",
+                type="Mixed Municipal Waste",
+                description="Portal R2 canonical",
+                image_url=ref_orig,
+                latitude=20.9042,
+                longitude=74.7749,
+            ),
+        )
+        canonical = db.query(Complaint).filter(Complaint.tracking_number == portal_canonical.id).one()
+        assert canonical.image_sha256 == sha_o
+        assert canonical.image_phash == phash_o
+        assert canonical.duplicate_of_complaint_id is None
+
+        # 2. Exact duplicate: Portal R2 -> WhatsApp
+        wa_exact = _submit_waste_with_hashes(
+            db, citizen, sha256=sha_o, phash=phash_o,
+            lat=20.9042, lng=74.7749, image_url="r2:complaints/wa_exact.jpg",
+        )
+        c_wa_exact = db.query(Complaint).filter(Complaint.tracking_number == wa_exact["ticket"]).one()
+        assert c_wa_exact.duplicate_of_complaint_id == canonical.id
+        assert c_wa_exact.duplicate_match_type == "exact_sha256"
+        assert c_wa_exact.duplicate_review_status == "linked_duplicate"
+
+        # 3. Resized duplicate across channels: Portal R2 -> WhatsApp
+        wa_resized = _submit_waste_with_hashes(
+            db, citizen, sha256=sha_r, phash=phash_r,
+            lat=20.9042, lng=74.7749, image_url="r2:complaints/wa_resized.jpg",
+        )
+        c_wa_resized = db.query(Complaint).filter(Complaint.tracking_number == wa_resized["ticket"]).one()
+        assert c_wa_resized.duplicate_of_complaint_id == canonical.id
+        assert c_wa_resized.duplicate_match_type == "probable_phash"
+
+        # 4. Exact duplicate: WhatsApp -> Portal R2
+        portal_dup_exact = ComplaintService.create_complaint(
+            db,
+            ComplaintCreate(
+                location="Agra Road, Dhule",
+                ward="Ward 12",
+                type="Mixed Municipal Waste",
+                description="Portal R2 duplicate of canonical",
+                image_url=ref_orig,
+                latitude=20.9042,
+                longitude=74.7749,
+            ),
+        )
+        c_p_exact = db.query(Complaint).filter(Complaint.tracking_number == portal_dup_exact.id).one()
+        assert c_p_exact.duplicate_of_complaint_id == canonical.id
+        assert c_p_exact.duplicate_match_type == "exact_sha256"
+        assert c_p_exact.duplicate_review_status == "linked_duplicate"
+
+        # 5. Compressed duplicate across channels: Portal R2
+        portal_dup_comp = ComplaintService.create_complaint(
+            db,
+            ComplaintCreate(
+                location="Agra Road, Dhule",
+                ward="Ward 12",
+                type="Mixed Municipal Waste",
+                description="Portal R2 compressed duplicate",
+                image_url=ref_comp,
+                latitude=20.9042,
+                longitude=74.7749,
+            ),
+        )
+        c_p_comp = db.query(Complaint).filter(Complaint.tracking_number == portal_dup_comp.id).one()
+        assert c_p_comp.duplicate_of_complaint_id == canonical.id
+        assert c_p_comp.duplicate_match_type == "probable_phash"
+
+        # 6. Different image at same location does NOT match
+        portal_diff = ComplaintService.create_complaint(
+            db,
+            ComplaintCreate(
+                location="Agra Road, Dhule",
+                ward="Ward 12",
+                type="Mixed Municipal Waste",
+                description="Different waste pile",
+                image_url=ref_diff,
+                latitude=20.9042,
+                longitude=74.7749,
+            ),
+        )
+        c_p_diff = db.query(Complaint).filter(Complaint.tracking_number == portal_diff.id).one()
+        assert c_p_diff.duplicate_of_complaint_id is None
+        assert c_p_diff.duplicate_match_type is None
+
+        # 7. Same image at different location -> flagged for review (never auto-linked)
+        portal_far = ComplaintService.create_complaint(
+            db,
+            ComplaintCreate(
+                location="Sakri Road, Dhule",
+                ward="Ward 8",
+                type="Mixed Municipal Waste",
+                description="Same photo distant location",
+                image_url=ref_orig,
+                latitude=20.9500,
+                longitude=74.8200,
+            ),
+        )
+        c_p_far = db.query(Complaint).filter(Complaint.tracking_number == portal_far.id).one()
+        assert c_p_far.duplicate_of_complaint_id is None
+        assert c_p_far.duplicate_match_type == "exact_sha256"
+        assert c_p_far.duplicate_review_status == "needs_review"
+
+        # 8. Invalid / traversal r2: reference is rejected with HTTP 400 (no arbitrary object access)
+        with pytest.raises(HTTPException) as bad_ref_exc:
+            ComplaintService.create_complaint(
+                db,
+                ComplaintCreate(
+                    location="Dhule",
+                    ward="Ward 12",
+                    type="Mixed Municipal Waste",
+                    description="Traversal attempt",
+                    image_url="r2:complaints/../secrets/key.jpg",
+                ),
+            )
+        assert bad_ref_exc.value.status_code == 400
+
+        # 9. R2 retrieval failure degrades gracefully without crashing complaint creation
+        fake_s3.fail_get = True
+        degraded = ComplaintService.create_complaint(
+            db,
+            ComplaintCreate(
+                location="Dhule",
+                ward="Ward 12",
+                type="Mixed Municipal Waste",
+                description="R2 temporarily unreadable",
+                image_url=ref_orig,
+                latitude=20.9042,
+                longitude=74.7749,
+            ),
+        )
+        c_deg = db.query(Complaint).filter(Complaint.tracking_number == degraded.id).one()
+        assert c_deg.image_sha256 is None
+        assert c_deg.image_phash is None
+    finally:
+        set_media_storage(previous)
+
+
+def test_whatsapp_early_duplicate_hint_recorded_without_rejecting_before_location(
+    db, citizen, sent_messages, monkeypatch
+):
+    """M1: STEP 2 records early_duplicate_hint for review candidates instead of silently discarding."""
+    import io as _io
+    from PIL import Image as _Image, ImageDraw as _Draw
+    img = _Image.new("RGB", (256, 256), (17, 133, 61))
+    d = _Draw.Draw(img)
+    d.rectangle([10, 10, 90, 240], fill=(250, 200, 10))
+    d.polygon([(120, 20), (245, 130), (130, 240)], fill=(220, 40, 160))
+    buf = _io.BytesIO()
+    img.save(buf, format="JPEG", quality=92)
+    orig_bytes = buf.getvalue()
+    sha, phash = compute_image_hashes(orig_bytes)
+
+    canonical = Complaint(
+        tracking_number="EP-M1-EARLY-001",
+        citizen_id=citizen.user_id,
+        whatsapp_citizen_id=citizen.id,
+        ward="Ward 12",
+        location_address="Station Road, Dhule",
+        latitude=20.9042,
+        longitude=74.7749,
+        waste_type="Mixed Municipal Waste",
+        description="Canonical",
+        image_url="r2:complaints/early_canonical.jpg",
+        image_sha256=sha,
+        image_phash=phash,
+        status="Pending",
+    )
+    db.add(canonical)
+    db.commit()
+
+    monkeypatch.setattr(
+        WhatsAppService,
+        "fetch_and_store_meta_media",
+        staticmethod(lambda media_id, **_kw: {
+            "success": True,
+            "storage_ref": "r2:complaints/early_dup.jpg",
+            "mime_type": "image/jpeg",
+            "sha256": sha,
+            "phash": phash,
+            "file_size": len(orig_bytes),
+            "media_id": media_id,
+        }),
+    )
+
+    res = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "image", media_id="m1-early-dup-mid"
+    )
+    assert res["status"] == "awaiting_location"
+    assert res["early_duplicate_hint"]["tracking_number"] == "EP-M1-EARLY-001"
+    assert res["early_duplicate_hint"]["match_type"] == "exact_sha256"
+
+    db.refresh(citizen)
+    pending = json.loads(citizen.pending_complaint_data)
+    assert pending["early_duplicate_hint"]["matched_complaint_id"] == canonical.id

@@ -2,9 +2,12 @@ import hmac
 import hashlib
 from fastapi import HTTPException, status
 from server.services.media_storage import (
+    MediaObjectNotFoundError,
     MediaReferenceError,
     R2MediaStorage,
+    UnsupportedMediaReferenceError,
     get_media_storage,
+    normalize_complaint_image_reference,
 )
 from server.utils.security import get_jwt_secret
 from server.utils.config import config
@@ -349,16 +352,56 @@ class ComplaintService:
 
     @staticmethod
     def _extract_image_bytes_for_hashing(image_ref: Optional[str]) -> Optional[bytes]:
-        """Safely decode inline data-URL bytes for ImageGuard hashing when present."""
+        """Safely obtain trusted image bytes strictly server-side for ImageGuard hashing.
+
+        Supports:
+        - Inline ``data:image/...;base64,...`` payloads (decoded and bounded by MAX_UPLOAD_SIZE).
+        - Private Cloudflare R2 ``r2:complaints/...`` references validated through
+          ``normalize_complaint_image_reference`` and fetched via ``R2MediaStorage.get_object``.
+        Never trusts client-provided hashes and never allows arbitrary R2 object access.
+        """
         if not image_ref or not isinstance(image_ref, str):
             return None
         trimmed = image_ref.strip()
         if trimmed.startswith("data:image/") and ";base64," in trimmed:
             try:
                 _, b64_data = trimmed.split(";base64,", 1)
-                return base64.b64decode(b64_data, validate=True)
+                raw = base64.b64decode(b64_data, validate=True)
+                if len(raw) > config.MAX_UPLOAD_SIZE:
+                    return None
+                return raw
             except Exception:
                 return None
+
+        if trimmed.startswith(R2MediaStorage.REF_PREFIX):
+            image_url_length = Complaint.__table__.c.image_url.type.length or 512
+            try:
+                stable_ref = normalize_complaint_image_reference(
+                    trimmed, max_length=image_url_length
+                )
+            except UnsupportedMediaReferenceError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid complaint image reference.",
+                ) from exc
+            try:
+                storage = get_media_storage()
+                if not isinstance(storage, R2MediaStorage):
+                    return None
+                content = storage.get_object(stable_ref)
+            except MediaObjectNotFoundError:
+                logger.warning("[COMPLAINT] Referenced R2 object not found during duplicate hashing.")
+                return None
+            except Exception as exc:
+                logger.warning(
+                    "[COMPLAINT] Could not retrieve R2 object for duplicate hashing (%s).",
+                    type(exc).__name__,
+                )
+                return None
+            if not isinstance(content, (bytes, bytearray)) or not content or len(content) > config.MAX_UPLOAD_SIZE:
+                return None
+            return bytes(content)
+
         return None
 
     @staticmethod
@@ -368,7 +411,19 @@ class ComplaintService:
         ai_res = AIService.verify_waste_image(payload.image_url, payload.type)
         tracking_token = ComplaintService.generate_tracking_secret()
         tracking_secret_hash = ComplaintService.hash_tracking_secret(tracking_token)
-        img_bytes = ComplaintService._extract_image_bytes_for_hashing(payload.image_url)
+        stored_image_url = payload.image_url
+        if isinstance(stored_image_url, str) and stored_image_url.strip().startswith(R2MediaStorage.REF_PREFIX):
+            image_url_length = Complaint.__table__.c.image_url.type.length or 512
+            try:
+                stored_image_url = normalize_complaint_image_reference(
+                    stored_image_url.strip(), max_length=image_url_length
+                )
+            except UnsupportedMediaReferenceError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Invalid complaint image reference.",
+                ) from exc
+        img_bytes = ComplaintService._extract_image_bytes_for_hashing(stored_image_url)
         img_sha256, img_phash = compute_image_hashes(img_bytes) if img_bytes else (None, None)
 
         new_complaint = None
@@ -405,7 +460,7 @@ class ComplaintService:
                     longitude=payload.longitude,
                     waste_type=payload.type,
                     description=payload.description,
-                    image_url=payload.image_url,
+                    image_url=stored_image_url,
                     image_sha256=img_sha256,
                     image_phash=img_phash,
                     duplicate_of_complaint_id=dup_of_id,

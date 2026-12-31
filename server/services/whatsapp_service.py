@@ -2497,6 +2497,7 @@ class WhatsAppService:
                 # returns 'review' without location). The authoritative duplicate check that
                 # enforces category/location linking and DriverTask suppression runs at the
                 # location confirmation step below under advisory locking.
+                early_dup_hint = None
                 if sha256_hash or phash_val:
                     early_dup = find_duplicate_complaint(
                         db,
@@ -2515,6 +2516,15 @@ class WhatsAppService:
                             "reply": dup_reply,
                             "duplicate_of_complaint_id": early_dup.matched_complaint.id,
                             "duplicate_match_type": early_dup.match_type,
+                        }
+                    if early_dup.action == "review" and early_dup.matched_complaint is not None:
+                        # Record early candidate match without rejecting before location is known.
+                        # The authoritative location-aware check still executes at STEP 3.
+                        early_dup_hint = {
+                            "matched_complaint_id": early_dup.matched_complaint.id,
+                            "tracking_number": early_dup.matched_complaint.tracking_number,
+                            "match_type": early_dup.match_type,
+                            "phash_distance": early_dup.phash_distance,
                         }
 
                 # Stage B: External waste image classifier (isolated service adapter).
@@ -2587,6 +2597,8 @@ class WhatsAppService:
                 }
                 if classification_meta is not None:
                     pending_payload["waste_classification"] = classification_meta
+                if early_dup_hint is not None:
+                    pending_payload["early_duplicate_hint"] = early_dup_hint
 
                 citizen.conversation_state = "AWAITING_LOCATION"
                 citizen.pending_complaint_data = json.dumps(pending_payload)
@@ -2603,7 +2615,10 @@ class WhatsAppService:
                 # Step 2 & 3: Send native WhatsApp location request message
                 reply = strings["ask_location"]
                 WhatsAppService.send_meta_location_request(citizen.phone_number, reply)
-                return {"status": "awaiting_location", "reply": reply, "image_url": stored_ref}
+                result_payload = {"status": "awaiting_location", "reply": reply, "image_url": stored_ref}
+                if early_dup_hint is not None:
+                    result_payload["early_duplicate_hint"] = early_dup_hint
+                return result_payload
 
             elif media_url:
                 stored_ref = normalize_presigned_r2_url(media_url)
