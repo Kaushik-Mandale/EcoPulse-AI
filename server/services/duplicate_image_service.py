@@ -227,16 +227,53 @@ def _decode_gray_resized(cv2, np, content: bytes, max_dim: int = MAX_ORB_DIMENSI
     return gray
 
 
-def _extract_orb_features(cv2, np, content: bytes):
+def _extract_orb_features(cv2, np, content: bytes, orb=None):
     """Return (keypoints, descriptors) for image bytes, or (None, None) on failure."""
     gray = _decode_gray_resized(cv2, np, content)
     if gray is None:
         return None, None
-    orb = cv2.ORB_create(nfeatures=ORB_NFEATURES)
-    keypoints, descriptors = orb.detectAndCompute(gray, None)
+    detector = orb if orb is not None else cv2.ORB_create(nfeatures=ORB_NFEATURES)
+    keypoints, descriptors = detector.detectAndCompute(gray, None)
     if not keypoints or descriptors is None or len(keypoints) < 4:
         return None, None
     return keypoints, descriptors
+
+
+def _match_orb_descriptors(
+    cv2,
+    np,
+    kp1,
+    des1,
+    kp2,
+    des2,
+    *,
+    matcher=None,
+    lowe_ratio: float = ORB_LOWE_RATIO,
+    ransac_threshold: float = ORB_RANSAC_REPROJ_THRESHOLD,
+) -> tuple[int, int]:
+    """Match pre-extracted ORB descriptors with Lowe ratio + RANSAC homography."""
+    if des1 is None or des2 is None or not kp1 or not kp2 or len(kp1) < 4 or len(kp2) < 4:
+        return 0, 0
+    bf = matcher if matcher is not None else cv2.BFMatcher(cv2.NORM_HAMMING)
+    raw_matches = bf.knnMatch(des1, des2, k=2)
+    good_matches = [
+        m
+        for pair in raw_matches
+        if len(pair) == 2
+        for m, n in (pair,)
+        if m.distance < lowe_ratio * n.distance
+    ]
+    good_count = len(good_matches)
+    if good_count < 4:
+        return good_count, 0
+
+    src_pts = np.float32([kp1[m.queryIdx].pt for m in good_matches]).reshape(-1, 1, 2)
+    dst_pts = np.float32([kp2[m.trainIdx].pt for m in good_matches]).reshape(-1, 1, 2)
+    homography, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, ransac_threshold)
+    if homography is None or mask is None:
+        return good_count, 0
+    inliers = int(mask.ravel().sum())
+    return good_count, inliers
 
 
 def compute_orb_similarity(
@@ -257,34 +294,73 @@ def compute_orb_similarity(
     if cv2 is None or np is None:
         return 0, 0
     try:
-        kp1, des1 = _extract_orb_features(cv2, np, image_bytes_a)
-        kp2, des2 = _extract_orb_features(cv2, np, image_bytes_b)
-        if des1 is None or des2 is None or len(kp1) < 4 or len(kp2) < 4:
+        orb = cv2.ORB_create(nfeatures=ORB_NFEATURES)
+        kp1, des1 = _extract_orb_features(cv2, np, image_bytes_a, orb=orb)
+        if des1 is None:
             return 0, 0
-
-        matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
-        raw_matches = matcher.knnMatch(des1, des2, k=2)
-        good_matches = [
-            m
-            for pair in raw_matches
-            if len(pair) == 2
-            for m, n in (pair,)
-            if m.distance < lowe_ratio * n.distance
-        ]
-        good_count = len(good_matches)
-        if good_count < 4:
-            return good_count, 0
-
-        src_pts = np.float32([kp1[m.queryIdx].pt for m in good_matches]).reshape(-1, 1, 2)
-        dst_pts = np.float32([kp2[m.trainIdx].pt for m in good_matches]).reshape(-1, 1, 2)
-        homography, mask = cv2.findHomography(src_pts, dst_pts, cv2.RANSAC, ransac_threshold)
-        if homography is None or mask is None:
-            return good_count, 0
-        inliers = int(mask.ravel().sum())
-        return good_count, inliers
+        kp2, des2 = _extract_orb_features(cv2, np, image_bytes_b, orb=orb)
+        if des2 is None:
+            return 0, 0
+        return _match_orb_descriptors(
+            cv2,
+            np,
+            kp1,
+            des1,
+            kp2,
+            des2,
+            lowe_ratio=lowe_ratio,
+            ransac_threshold=ransac_threshold,
+        )
     except Exception as exc:
         logger.warning("[DUPLICATE CHECK] ORB comparison failed (%s).", type(exc).__name__)
         return 0, 0
+
+
+def compare_query_against_candidates_orb(
+    query_bytes: Optional[bytes],
+    candidates_bytes: list[Optional[bytes]],
+    *,
+    lowe_ratio: float = ORB_LOWE_RATIO,
+    ransac_threshold: float = ORB_RANSAC_REPROJ_THRESHOLD,
+) -> list[tuple[int, int]]:
+    """Compare one query image against many candidates, extracting query ORB features once."""
+    if not query_bytes or not candidates_bytes:
+        return [(0, 0) for _ in candidates_bytes]
+    cv2, np = _load_cv2_and_numpy()
+    if cv2 is None or np is None:
+        return [(0, 0) for _ in candidates_bytes]
+    try:
+        orb = cv2.ORB_create(nfeatures=ORB_NFEATURES)
+        kp_q, des_q = _extract_orb_features(cv2, np, query_bytes, orb=orb)
+        if des_q is None:
+            return [(0, 0) for _ in candidates_bytes]
+        matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
+        results: list[tuple[int, int]] = []
+        for cand_bytes in candidates_bytes:
+            if not cand_bytes:
+                results.append((0, 0))
+                continue
+            kp_c, des_c = _extract_orb_features(cv2, np, cand_bytes, orb=orb)
+            if des_c is None:
+                results.append((0, 0))
+                continue
+            results.append(
+                _match_orb_descriptors(
+                    cv2,
+                    np,
+                    kp_q,
+                    des_q,
+                    kp_c,
+                    des_c,
+                    matcher=matcher,
+                    lowe_ratio=lowe_ratio,
+                    ransac_threshold=ransac_threshold,
+                )
+            )
+        return results
+    except Exception as exc:
+        logger.warning("[DUPLICATE CHECK] Batch ORB comparison failed (%s).", type(exc).__name__)
+        return [(0, 0) for _ in candidates_bytes]
 
 
 def _default_candidate_bytes_loader(image_url: Optional[str]) -> Optional[bytes]:
@@ -378,14 +454,6 @@ def find_duplicate_complaint(
     bind = db.get_bind()
     is_postgres = bool(bind and bind.dialect.name == "postgresql")
 
-    # Serialize concurrent first-time submissions inside the active PostgreSQL transaction.
-    if is_postgres:
-        acquire_duplicate_advisory_locks(
-            db,
-            image_sha256=norm_sha,
-            image_phash=norm_phash,
-        )
-
     base_filters = [
         Complaint.duplicate_of_complaint_id.is_(None),
         Complaint.created_at >= cutoff,
@@ -393,6 +461,138 @@ def find_duplicate_complaint(
     ]
     if exclude_complaint_id is not None:
         base_filters.append(Complaint.id != exclude_complaint_id)
+
+    effective_orb_enabled = (
+        bool(orb_enabled)
+        if orb_enabled is not None
+        else bool(getattr(config, "DUPLICATE_IMAGE_ORB_ENABLED", False))
+    )
+    has_known_location = (
+        (latitude is not None and longitude is not None)
+        or bool((location_address or "").strip())
+    )
+    effective_min_matches = max(
+        4,
+        int(
+            orb_min_matches
+            if orb_min_matches is not None
+            else getattr(config, "DUPLICATE_IMAGE_ORB_MIN_MATCHES", 25)
+        ),
+    )
+    effective_min_inliers = max(
+        4,
+        int(
+            orb_min_inliers
+            if orb_min_inliers is not None
+            else getattr(config, "DUPLICATE_IMAGE_ORB_MIN_INLIERS", 15)
+        ),
+    )
+    effective_max_candidates = min(
+        50,
+        max(
+            1,
+            int(
+                orb_max_candidates
+                if orb_max_candidates is not None
+                else getattr(config, "DUPLICATE_IMAGE_ORB_MAX_CANDIDATES", 10)
+            ),
+        ),
+    )
+    loader = candidate_bytes_loader or _default_candidate_bytes_loader
+
+    # Lock-free pre-flight for ORB: skip R2 downloads if Tier 1/2 already matches;
+    # otherwise prefetch candidate bytes and pre-extract ORB features BEFORE taking
+    # the global PostgreSQL advisory lock so network I/O never stalls concurrent writers.
+    prefetched_cv2 = None
+    prefetched_np = None
+    prefetched_orb = None
+    prefetched_query_features = None
+    prefetched_candidate_features: dict[tuple[int, str], tuple[Optional[object], Optional[object]]] = {}
+    if effective_orb_enabled and has_query_bytes and has_known_location:
+        tier12_likely_hit = False
+        if norm_sha:
+            pre_exact = (
+                db.query(Complaint.id)
+                .filter(*base_filters, Complaint.image_sha256 == norm_sha)
+                .limit(1)
+                .first()
+            )
+            if pre_exact is not None:
+                tier12_likely_hit = True
+        if not tier12_likely_hit and norm_phash:
+            pre_phash_rows = (
+                db.query(Complaint.image_phash)
+                .filter(*base_filters, Complaint.image_phash.is_not(None))
+                .all()
+            )
+            for (cand_phash,) in pre_phash_rows:
+                dist = phash_hamming_distance(norm_phash, cand_phash)
+                if dist is not None and dist <= effective_threshold:
+                    tier12_likely_hit = True
+                    break
+
+        if not tier12_likely_hit:
+            prefetched_cv2, prefetched_np = _load_cv2_and_numpy()
+            if prefetched_cv2 is not None and prefetched_np is not None:
+                prefetched_orb = prefetched_cv2.ORB_create(nfeatures=ORB_NFEATURES)
+                try:
+                    prefetched_query_features = _extract_orb_features(
+                        prefetched_cv2, prefetched_np, bytes(image_bytes), orb=prefetched_orb
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "[DUPLICATE CHECK] Query ORB feature extraction failed (%s).",
+                        type(exc).__name__,
+                    )
+                    prefetched_query_features = (None, None)
+
+                if prefetched_query_features[1] is not None:
+                    pre_orb_rows = (
+                        db.query(
+                            Complaint.id,
+                            Complaint.image_url,
+                            Complaint.latitude,
+                            Complaint.longitude,
+                            Complaint.location_address,
+                        )
+                        .filter(*base_filters, Complaint.image_url.is_not(None))
+                        .order_by(Complaint.created_at.desc(), Complaint.id.desc())
+                        .all()
+                    )
+                    prefetch_count = 0
+                    for cid, curl, clat, clng, caddr in pre_orb_rows:
+                        if not curl:
+                            continue
+                        if locations_match(
+                            latitude, longitude, location_address,
+                            clat, clng, caddr,
+                            effective_distance,
+                        ) is True:
+                            cand_bytes = loader(curl)
+                            if cand_bytes:
+                                try:
+                                    prefetched_candidate_features[(cid, curl)] = _extract_orb_features(
+                                        prefetched_cv2, prefetched_np, cand_bytes, orb=prefetched_orb
+                                    )
+                                except Exception as exc:
+                                    logger.warning(
+                                        "[DUPLICATE CHECK] Candidate ORB extraction failed (%s).",
+                                        type(exc).__name__,
+                                    )
+                                    prefetched_candidate_features[(cid, curl)] = (None, None)
+                            else:
+                                prefetched_candidate_features[(cid, curl)] = (None, None)
+                            prefetch_count += 1
+                            if prefetch_count >= effective_max_candidates:
+                                break
+
+    # Serialize concurrent first-time submissions inside the active PostgreSQL transaction.
+    if is_postgres:
+        acquire_duplicate_advisory_locks(
+            db,
+            image_sha256=norm_sha,
+            image_phash=norm_phash,
+        )
 
     # 1. Exact SHA-256 match (still requires compatible category and location to auto-link)
     if norm_sha:
@@ -462,87 +662,92 @@ def find_duplicate_complaint(
             )
 
     # 3. Optional secondary ORB feature matching (conservative review-only fallback).
-    effective_orb_enabled = (
-        bool(orb_enabled)
-        if orb_enabled is not None
-        else bool(getattr(config, "DUPLICATE_IMAGE_ORB_ENABLED", False))
-    )
-    has_known_location = (
-        (latitude is not None and longitude is not None)
-        or bool((location_address or "").strip())
-    )
     if effective_orb_enabled and has_query_bytes and has_known_location:
-        cv2, np = _load_cv2_and_numpy()
+        cv2, np = (
+            (prefetched_cv2, prefetched_np)
+            if prefetched_cv2 is not None and prefetched_np is not None
+            else _load_cv2_and_numpy()
+        )
         if cv2 is not None and np is not None:
-            effective_min_matches = max(
-                4,
-                int(
-                    orb_min_matches
-                    if orb_min_matches is not None
-                    else getattr(config, "DUPLICATE_IMAGE_ORB_MIN_MATCHES", 25)
-                ),
-            )
-            effective_min_inliers = max(
-                4,
-                int(
-                    orb_min_inliers
-                    if orb_min_inliers is not None
-                    else getattr(config, "DUPLICATE_IMAGE_ORB_MIN_INLIERS", 15)
-                ),
-            )
-            effective_max_candidates = min(
-                50,
-                max(
-                    1,
-                    int(
-                        orb_max_candidates
-                        if orb_max_candidates is not None
-                        else getattr(config, "DUPLICATE_IMAGE_ORB_MAX_CANDIDATES", 10)
-                    ),
-                ),
-            )
-            loader = candidate_bytes_loader or _default_candidate_bytes_loader
+            orb = prefetched_orb if prefetched_orb is not None else cv2.ORB_create(nfeatures=ORB_NFEATURES)
+            if prefetched_query_features is not None:
+                kp_q, des_q = prefetched_query_features
+            else:
+                try:
+                    kp_q, des_q = _extract_orb_features(cv2, np, bytes(image_bytes), orb=orb)
+                except Exception as exc:
+                    logger.warning(
+                        "[DUPLICATE CHECK] Query ORB feature extraction failed (%s).",
+                        type(exc).__name__,
+                    )
+                    kp_q, des_q = None, None
 
-            orb_q = (
-                db.query(Complaint)
-                .filter(*base_filters, Complaint.image_url.is_not(None))
-                .order_by(Complaint.created_at.desc(), Complaint.id.desc())
-            )
-            if is_postgres:
-                orb_q = orb_q.with_for_update()
-
-            nearby_candidates: list[Complaint] = []
-            for cand in orb_q.all():
-                if locations_match(
-                    latitude, longitude, location_address,
-                    cand.latitude, cand.longitude, cand.location_address,
-                    effective_distance,
-                ) is True:
-                    nearby_candidates.append(cand)
-                    if len(nearby_candidates) >= effective_max_candidates:
-                        break
-
-            best_orb_match: Optional[Complaint] = None
-            best_good = 0
-            best_inliers = 0
-            for cand in nearby_candidates:
-                cand_bytes = loader(cand.image_url)
-                if not cand_bytes:
-                    continue
-                good_count, inliers = compute_orb_similarity(bytes(image_bytes), cand_bytes)
-                if good_count >= effective_min_matches and inliers >= effective_min_inliers:
-                    if inliers > best_inliers or (inliers == best_inliers and good_count > best_good):
-                        best_orb_match = cand
-                        best_good = good_count
-                        best_inliers = inliers
-
-            if best_orb_match is not None:
-                return DuplicateMatchResult(
-                    match_type="orb_feature",
-                    action="review",
-                    matched_complaint=best_orb_match,
-                    orb_good_matches=best_good,
-                    orb_inliers=best_inliers,
+            if des_q is not None:
+                orb_q = (
+                    db.query(Complaint)
+                    .filter(*base_filters, Complaint.image_url.is_not(None))
+                    .order_by(Complaint.created_at.desc(), Complaint.id.desc())
                 )
+                if is_postgres:
+                    orb_q = orb_q.with_for_update()
+
+                nearby_candidates: list[Complaint] = []
+                for cand in orb_q.all():
+                    if locations_match(
+                        latitude, longitude, location_address,
+                        cand.latitude, cand.longitude, cand.location_address,
+                        effective_distance,
+                    ) is True:
+                        nearby_candidates.append(cand)
+                        if len(nearby_candidates) >= effective_max_candidates:
+                            break
+
+                matcher = cv2.BFMatcher(cv2.NORM_HAMMING)
+                best_orb_match: Optional[Complaint] = None
+                best_good = 0
+                best_inliers = 0
+                for cand in nearby_candidates:
+                    cache_key = (cand.id, cand.image_url)
+                    if cache_key in prefetched_candidate_features:
+                        kp_c, des_c = prefetched_candidate_features[cache_key]
+                    else:
+                        # Only reached if a new candidate committed between pre-flight and lock.
+                        cand_bytes = loader(cand.image_url)
+                        if not cand_bytes:
+                            continue
+                        try:
+                            kp_c, des_c = _extract_orb_features(cv2, np, cand_bytes, orb=orb)
+                        except Exception as exc:
+                            logger.warning(
+                                "[DUPLICATE CHECK] Candidate ORB extraction failed (%s).",
+                                type(exc).__name__,
+                            )
+                            continue
+                    if des_c is None:
+                        continue
+                    try:
+                        good_count, inliers = _match_orb_descriptors(
+                            cv2, np, kp_q, des_q, kp_c, des_c, matcher=matcher
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "[DUPLICATE CHECK] ORB descriptor match failed (%s).",
+                            type(exc).__name__,
+                        )
+                        continue
+                    if good_count >= effective_min_matches and inliers >= effective_min_inliers:
+                        if inliers > best_inliers or (inliers == best_inliers and good_count > best_good):
+                            best_orb_match = cand
+                            best_good = good_count
+                            best_inliers = inliers
+
+                if best_orb_match is not None:
+                    return DuplicateMatchResult(
+                        match_type="orb_feature",
+                        action="review",
+                        matched_complaint=best_orb_match,
+                        orb_good_matches=best_good,
+                        orb_inliers=best_inliers,
+                    )
 
     return DuplicateMatchResult()

@@ -1237,3 +1237,204 @@ def test_m2_orb_default_config_is_disabled_and_caps_candidates():
     assert config.DUPLICATE_IMAGE_ORB_ENABLED is False
     assert config.DUPLICATE_IMAGE_ORB_MIN_INLIERS >= 15
     assert config.DUPLICATE_IMAGE_ORB_MAX_CANDIDATES == 10
+
+
+def test_m2_1_query_orb_features_extracted_once_across_candidates(db, citizen, monkeypatch):
+    """Query image ORB features must be extracted exactly once per find_duplicate_complaint call."""
+    from server.services import duplicate_image_service as dis
+
+    query_bytes = _make_textured_scene_bytes(seed=101, size=(480, 360))
+    q_sha, q_ph = compute_image_hashes(query_bytes)
+
+    cand_map: dict[str, bytes] = {}
+    for idx in range(5):
+        c_bytes = _make_textured_scene_bytes(seed=200 + idx, size=(480, 360))
+        ref = f"r2:complaints/m21_cand_{idx}.jpg"
+        cand_map[ref] = c_bytes
+        c_sha, c_ph = compute_image_hashes(c_bytes)
+        db.add(
+            Complaint(
+                tracking_number=f"ECP-M21-{idx}",
+                whatsapp_citizen_id=citizen.id,
+                location_address="Station Road, Dhule",
+                ward="Ward 12",
+                waste_type="Mixed Municipal Waste",
+                description=f"Candidate {idx}",
+                image_url=ref,
+                image_sha256=c_sha,
+                image_phash=c_ph,
+                latitude=20.9042,
+                longitude=74.7749,
+                status="Submitted",
+            )
+        )
+    db.commit()
+
+    extract_counts = {"query": 0, "candidate": 0}
+    orig_extract = dis._extract_orb_features
+
+    def counting_extract(cv2, np, content, orb=None):
+        if content == query_bytes:
+            extract_counts["query"] += 1
+        else:
+            extract_counts["candidate"] += 1
+        return orig_extract(cv2, np, content, orb=orb)
+
+    monkeypatch.setattr(dis, "_extract_orb_features", counting_extract)
+
+    # Query has distinct noise-based texture so it never collides with candidate rectangle scenes.
+    res = find_duplicate_complaint(
+        db,
+        image_sha256=q_sha,
+        image_phash=q_ph,
+        image_bytes=query_bytes,
+        latitude=20.9042,
+        longitude=74.7749,
+        category="Mixed Municipal Waste",
+        orb_enabled=True,
+        candidate_bytes_loader=lambda ref: cand_map.get(ref),
+    )
+    assert extract_counts["query"] == 1
+    assert extract_counts["candidate"] == 5
+    assert res.action in ("none", "review")
+
+
+def test_m2_1_orb_prefetch_runs_before_advisory_lock_and_skips_on_tier12_hit(db, citizen, monkeypatch):
+    """On PostgreSQL, candidate R2 fetches happen before advisory lock acquisition and never on SHA/pHash hits."""
+    from server.services import duplicate_image_service as dis
+
+    base_bytes = _make_textured_scene_bytes(seed=301, size=(480, 360))
+    b_sha, b_ph = compute_image_hashes(base_bytes)
+    query_bytes = _make_textured_scene_bytes(seed=302, size=(480, 360))
+    q_sha, q_ph = compute_image_hashes(query_bytes)
+
+    ref = "r2:complaints/m21_lock_cand.jpg"
+    db.add(
+        Complaint(
+            tracking_number="ECP-M21-LOCK-1",
+            whatsapp_citizen_id=citizen.id,
+            location_address="Agra Road, Dhule",
+            ward="Ward 12",
+            waste_type="Mixed Municipal Waste",
+            description="Lock order canonical",
+            image_url=ref,
+            image_sha256=b_sha,
+            image_phash=b_ph,
+            latitude=20.9042,
+            longitude=74.7749,
+            status="Submitted",
+        )
+    )
+    db.commit()
+
+    events: list[str] = []
+
+    def fake_lock(session, *, image_sha256=None, image_phash=None):
+        events.append("lock_acquired")
+        return True
+
+    def fake_loader(image_url: str):
+        events.append(f"fetch:{image_url}")
+        return base_bytes if image_url == ref else None
+
+    monkeypatch.setattr(dis, "acquire_duplicate_advisory_locks", fake_lock)
+
+    class _DialectProxy:
+        def __init__(self, real_dialect):
+            self._real = real_dialect
+            self.name = "postgresql"
+
+        def __getattr__(self, item):
+            return getattr(self._real, item)
+
+    class _BindProxy:
+        def __init__(self, real_bind):
+            self._real = real_bind
+            self.dialect = _DialectProxy(real_bind.dialect)
+
+        def __getattr__(self, item):
+            return getattr(self._real, item)
+
+    class _SessionProxy:
+        def __init__(self, real_session):
+            self._real = real_session
+
+        def get_bind(self, *args, **kwargs):
+            return _BindProxy(self._real.get_bind(*args, **kwargs))
+
+        def query(self, *args, **kwargs):
+            return _NoForUpdateQuery(self._real.query(*args, **kwargs))
+
+        def __getattr__(self, item):
+            return getattr(self._real, item)
+
+    class _NoForUpdateQuery:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def with_for_update(self):
+            events.append("for_update")
+            return self
+
+        def __getattr__(self, name):
+            attr = getattr(self._inner, name)
+            if callable(attr):
+                def _wrapped(*args, **kwargs):
+                    out = attr(*args, **kwargs)
+                    if type(out) is type(self._inner):
+                        return _NoForUpdateQuery(out)
+                    return out
+                return _wrapped
+            return attr
+
+    proxy_db = _SessionProxy(db)
+
+    # 1. Miss on Tier 1/2 -> fetch happens BEFORE lock_acquired and FOR UPDATE
+    find_duplicate_complaint(
+        proxy_db,
+        image_sha256=q_sha,
+        image_phash=q_ph,
+        image_bytes=query_bytes,
+        latitude=20.9042,
+        longitude=74.7749,
+        category="Mixed Municipal Waste",
+        orb_enabled=True,
+        candidate_bytes_loader=fake_loader,
+    )
+    assert f"fetch:{ref}" in events
+    assert "lock_acquired" in events
+    assert events.index(f"fetch:{ref}") < events.index("lock_acquired")
+    assert events.count(f"fetch:{ref}") == 1
+
+    # 2. Tier 1 exact SHA hit -> ZERO candidate fetches
+    events.clear()
+    res_hit = find_duplicate_complaint(
+        proxy_db,
+        image_sha256=b_sha,
+        image_phash=b_ph,
+        image_bytes=base_bytes,
+        latitude=20.9042,
+        longitude=74.7749,
+        category="Mixed Municipal Waste",
+        orb_enabled=True,
+        candidate_bytes_loader=fake_loader,
+    )
+    assert res_hit.match_type == "exact_sha256"
+    assert res_hit.action == "link"
+    assert not any(e.startswith("fetch:") for e in events)
+
+
+def test_m2_1_compare_query_against_candidates_matches_pairwise():
+    """Batch ORB helper returns identical (good_matches, inliers) to pairwise calls."""
+    from server.services.duplicate_image_service import (
+        compare_query_against_candidates_orb,
+        compute_orb_similarity,
+    )
+
+    query = _make_textured_scene_bytes(seed=401, size=(480, 360))
+    c1 = _make_textured_scene_bytes(seed=401, size=(480, 360))
+    c2 = _make_textured_scene_bytes(seed=402, size=(480, 360))
+    batch = compare_query_against_candidates_orb(query, [c1, c2, None])
+    assert batch[0] == compute_orb_similarity(query, c1)
+    assert batch[1] == compute_orb_similarity(query, c2)
+    assert batch[2] == (0, 0)
