@@ -13,3 +13,4 @@ pytest
 boto3
 Pillow
 ImageHash
+opencv-python-headless
