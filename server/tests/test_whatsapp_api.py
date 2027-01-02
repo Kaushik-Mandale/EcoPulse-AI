@@ -3088,7 +3088,9 @@ def test_whatsapp_complaint_visible_in_admin_complaints_api():
         assert complaint is not None, "Complaint was not created by WhatsApp webhook"
         created_complaint_id = complaint.id
         tracking_number = complaint.tracking_number
-        assert tracking_number.startswith("DHL-2026-W0-")
+        from datetime import datetime, timezone
+        current_year = datetime.now(timezone.utc).year
+        assert tracking_number.startswith(f"DHL-{current_year}-W0-")
 
         # Step 3: Unauthenticated access to admin complaints API must be rejected
         unauth_res = client.get("/api/admin/complaints")
