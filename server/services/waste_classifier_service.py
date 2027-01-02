@@ -13,9 +13,11 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from enum import Enum
+import io
 import logging
 from typing import Any, Optional
 from urllib.parse import urlparse
+import warnings
 
 import httpx
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
@@ -124,6 +126,103 @@ class ClassificationResult(BaseModel):
         )
 
 
+_MAX_QUALITY_CHECK_PIXELS = 25_000_000
+
+
+def assess_image_quality(image_bytes: Optional[bytes]) -> QualityStatus:
+    """Run a zero-cost local image quality pre-check before external classification.
+
+    Uses already-installed Pillow (plus lazy-imported OpenCV/NumPy when present
+    for Laplacian blur variance) so blurry, dark, overexposed, low-resolution,
+    or corrupted photos trigger a resubmission prompt without incurring external
+    classifier API latency or cost.
+    """
+    if not image_bytes or not isinstance(image_bytes, (bytes, bytearray)):
+        return QualityStatus.INVALID_FILE
+    raw = bytes(image_bytes)
+
+    min_res = max(32, int(getattr(config, "WASTE_CLASSIFIER_MIN_RESOLUTION", 160)))
+    min_bright = float(getattr(config, "WASTE_CLASSIFIER_MIN_BRIGHTNESS", 35.0))
+    max_bright = float(getattr(config, "WASTE_CLASSIFIER_MAX_BRIGHTNESS", 240.0))
+    blur_threshold = float(getattr(config, "WASTE_CLASSIFIER_BLUR_THRESHOLD", 60.0))
+
+    try:
+        from PIL import Image, ImageOps, ImageStat
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(raw)) as img:
+                width, height = img.size
+                if width <= 0 or height <= 0 or (width * height) > _MAX_QUALITY_CHECK_PIXELS:
+                    return QualityStatus.CORRUPTED
+                if min(width, height) < min_res:
+                    return QualityStatus.LOW_RESOLUTION
+                try:
+                    img = ImageOps.exif_transpose(img)
+                except Exception:
+                    pass
+                gray_img = img.convert("L")
+                mean_brightness = float(ImageStat.Stat(gray_img).mean[0])
+                if mean_brightness < min_bright:
+                    return QualityStatus.TOO_DARK
+                if mean_brightness > max_bright:
+                    return QualityStatus.TOO_BRIGHT
+    except Exception:
+        return QualityStatus.CORRUPTED
+
+    if blur_threshold > 0.0:
+        try:
+            import cv2  # type: ignore
+            import numpy as np  # type: ignore
+
+            buf = np.frombuffer(raw, dtype=np.uint8)
+            gray = cv2.imdecode(buf, cv2.IMREAD_GRAYSCALE)
+            if gray is None or gray.size == 0:
+                return QualityStatus.CORRUPTED
+            h, w = gray.shape[:2]
+            if max(h, w) > 640:
+                scale = 640.0 / float(max(h, w))
+                gray = cv2.resize(
+                    gray,
+                    (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                    interpolation=cv2.INTER_AREA,
+                )
+            variance = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            if variance < blur_threshold:
+                return QualityStatus.BLURRY
+        except ImportError:
+            pass
+        except Exception:
+            return QualityStatus.CORRUPTED
+
+    return QualityStatus.CLEAR
+
+
+def build_quality_resubmission_result(quality_status: QualityStatus) -> ClassificationResult:
+    """Build a standardized UNCERTAIN / RESUBMISSION_REQUIRED result for failed local checks."""
+    reason_map = {
+        QualityStatus.BLURRY: "Image is too blurry to verify waste; please send a sharper photo.",
+        QualityStatus.TOO_DARK: "Image is too dark to verify waste; please retake in better lighting.",
+        QualityStatus.TOO_BRIGHT: "Image is overexposed to verify waste; please retake in normal lighting.",
+        QualityStatus.LOW_RESOLUTION: "Image resolution is too low to verify waste; please send a clearer photo.",
+        QualityStatus.CORRUPTED: "Image could not be decoded safely; please resend the photo.",
+        QualityStatus.INVALID_FILE: "Image file is invalid or empty; please resend a valid waste photo.",
+    }
+    reason = reason_map.get(
+        quality_status,
+        "Image quality is insufficient to verify waste; please send a clearer photo.",
+    )
+    return ClassificationResult(
+        classification=ClassificationOutcome.UNCERTAIN,
+        confidence=0.0,
+        waste_type=None,
+        visual_evidence=f"Local quality check flagged {quality_status.value}.",
+        quality_status=quality_status,
+        reason=reason,
+        decision=Decision.RESUBMISSION_REQUIRED,
+    )
+
+
 def parse_classification_payload(payload: Any) -> ClassificationResult:
     """Validate a decoded JSON dictionary from the external classifier service."""
     if not isinstance(payload, dict):
@@ -158,6 +257,7 @@ class HttpWasteClassifier(WasteClassifier):
         base_url: Optional[str] = None,
         timeout_seconds: Optional[float] = None,
         max_image_bytes: Optional[int] = None,
+        api_token: Optional[str] = None,
         client: Optional[httpx.Client] = None,
     ):
         self.base_url = (
@@ -173,6 +273,9 @@ class HttpWasteClassifier(WasteClassifier):
             if max_image_bytes is not None
             else int(getattr(config, "WASTE_CLASSIFIER_MAX_IMAGE_BYTES", 10 * 1024 * 1024))
         )
+        self.api_token = (
+            api_token if api_token is not None else getattr(config, "WASTE_CLASSIFIER_API_TOKEN", "")
+        ).strip()
         self._client = client
 
     def _validated_endpoint(self) -> str:
@@ -187,6 +290,8 @@ class HttpWasteClassifier(WasteClassifier):
 
     def classify(self, image_bytes: bytes, mime_type: str) -> ClassificationResult:
         endpoint = self._validated_endpoint()
+        if not self.api_token:
+            raise ClassifierUnavailableError("WASTE_CLASSIFIER_API_TOKEN is not configured.")
         if not image_bytes:
             raise ClassifierResponseError("Image bytes are empty.")
         if len(image_bytes) > self.max_image_bytes:
@@ -201,13 +306,14 @@ class HttpWasteClassifier(WasteClassifier):
         upload_mime = "image/jpeg" if norm_mime == "image/jpg" else norm_mime
 
         files = {"file": (f"whatsapp_image{ext}", image_bytes, upload_mime)}
+        headers = {"Authorization": f"Bearer {self.api_token}"}
 
         try:
             if self._client is not None:
-                response = self._client.post(endpoint, files=files, follow_redirects=False)
+                response = self._client.post(endpoint, files=files, headers=headers, follow_redirects=False)
             else:
                 with httpx.Client(timeout=self.timeout_seconds, follow_redirects=False) as client:
-                    response = client.post(endpoint, files=files, follow_redirects=False)
+                    response = client.post(endpoint, files=files, headers=headers, follow_redirects=False)
         except httpx.TimeoutException as exc:
             logger.warning("[WASTE CLASSIFIER] Request timed out after %.1fs.", self.timeout_seconds)
             raise ClassifierUnavailableError("Waste classifier request timed out.") from exc
@@ -215,6 +321,11 @@ class HttpWasteClassifier(WasteClassifier):
             logger.warning("[WASTE CLASSIFIER] Service unreachable (%s).", type(exc).__name__)
             raise ClassifierUnavailableError(f"Waste classifier unavailable ({type(exc).__name__}).") from exc
 
+        if response.status_code in (401, 403):
+            logger.warning("[WASTE CLASSIFIER] Upstream auth rejected (HTTP %d).", response.status_code)
+            raise ClassifierUnavailableError(
+                f"Waste classifier authentication failed (HTTP {response.status_code})."
+            )
         if response.status_code == 429 or response.status_code >= 500:
             logger.warning("[WASTE CLASSIFIER] Upstream HTTP %d.", response.status_code)
             raise ClassifierUnavailableError(

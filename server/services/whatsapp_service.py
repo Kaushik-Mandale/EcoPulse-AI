@@ -38,6 +38,9 @@ from server.services.waste_classifier_service import (
     ClassifierError,
     ClassifierResponseError,
     ClassifierUnavailableError,
+    QualityStatus,
+    assess_image_quality,
+    build_quality_resubmission_result,
     get_waste_classifier,
 )
 
@@ -2541,6 +2544,19 @@ class WhatsAppService:
                             "retryable": True,
                             "reply": unavail_reply,
                             "error": "Missing raw image bytes for classification",
+                        }
+                    local_quality = assess_image_quality(raw_bytes)
+                    if local_quality != QualityStatus.CLEAR:
+                        clf_result = build_quality_resubmission_result(local_quality)
+                        citizen.conversation_state = "AWAITING_PHOTO"
+                        citizen.pending_complaint_data = None
+                        db.commit()
+                        resubmit_reply = strings["waste_poor_quality_resubmit"]
+                        WhatsAppService.send_meta_whatsapp(citizen.phone_number, resubmit_reply)
+                        return {
+                            "status": "poor_quality_resubmit",
+                            "reply": resubmit_reply,
+                            "classification": clf_result.model_dump(mode="json"),
                         }
                     try:
                         clf_result = get_waste_classifier().classify(raw_bytes, mime_type)

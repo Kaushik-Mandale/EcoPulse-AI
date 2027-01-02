@@ -248,6 +248,7 @@ class Config:
             os.getenv("WASTE_CLASSIFIER_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
         )
         self.WASTE_CLASSIFIER_URL: str = (os.getenv("WASTE_CLASSIFIER_URL", "") or "").strip().rstrip("/")
+        self.WASTE_CLASSIFIER_API_TOKEN: str = (os.getenv("WASTE_CLASSIFIER_API_TOKEN", "") or "").strip()
         try:
             self.WASTE_CLASSIFIER_TIMEOUT_SECONDS: float = float(
                 os.getenv("WASTE_CLASSIFIER_TIMEOUT_SECONDS", "15.0")
@@ -266,6 +267,30 @@ class Config:
             )
         except (ValueError, TypeError):
             self.WASTE_CLASSIFIER_MIN_CONFIDENCE = 0.60
+        try:
+            self.WASTE_CLASSIFIER_BLUR_THRESHOLD: float = max(
+                0.0, float(os.getenv("WASTE_CLASSIFIER_BLUR_THRESHOLD", "60.0"))
+            )
+        except (ValueError, TypeError):
+            self.WASTE_CLASSIFIER_BLUR_THRESHOLD = 60.0
+        try:
+            self.WASTE_CLASSIFIER_MIN_RESOLUTION: int = max(
+                32, int(os.getenv("WASTE_CLASSIFIER_MIN_RESOLUTION", "160"))
+            )
+        except (ValueError, TypeError):
+            self.WASTE_CLASSIFIER_MIN_RESOLUTION = 160
+        try:
+            self.WASTE_CLASSIFIER_MIN_BRIGHTNESS: float = max(
+                0.0, min(255.0, float(os.getenv("WASTE_CLASSIFIER_MIN_BRIGHTNESS", "35.0")))
+            )
+        except (ValueError, TypeError):
+            self.WASTE_CLASSIFIER_MIN_BRIGHTNESS = 35.0
+        try:
+            self.WASTE_CLASSIFIER_MAX_BRIGHTNESS: float = max(
+                0.0, min(255.0, float(os.getenv("WASTE_CLASSIFIER_MAX_BRIGHTNESS", "240.0")))
+            )
+        except (ValueError, TypeError):
+            self.WASTE_CLASSIFIER_MAX_BRIGHTNESS = 240.0
 
     @property
     def CORS_ORIGINS(self) -> list[str]:

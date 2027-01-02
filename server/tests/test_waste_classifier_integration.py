@@ -272,18 +272,18 @@ def test_http_adapter_timeout_and_malformed_json_and_limits():
         raise httpx.TimeoutException("timed out")
 
     client = httpx.Client(transport=httpx.MockTransport(timeout_handler))
-    adapter = HttpWasteClassifier(base_url="http://classifier.local", client=client)
+    adapter = HttpWasteClassifier(base_url="http://classifier.local", api_token="test-token", client=client)
     with pytest.raises(ClassifierUnavailableError, match="timed out"):
         adapter.classify(b"fake-bytes", "image/jpeg")
 
     bad_json_client = httpx.Client(
         transport=httpx.MockTransport(lambda _r: httpx.Response(200, content=b"{not-json"))
     )
-    bad_adapter = HttpWasteClassifier(base_url="http://classifier.local", client=bad_json_client)
+    bad_adapter = HttpWasteClassifier(base_url="http://classifier.local", api_token="test-token", client=bad_json_client)
     with pytest.raises(ClassifierResponseError, match="malformed JSON"):
         bad_adapter.classify(b"fake-bytes", "image/jpeg")
 
-    small_adapter = HttpWasteClassifier(base_url="http://classifier.local", max_image_bytes=4)
+    small_adapter = HttpWasteClassifier(base_url="http://classifier.local", api_token="test-token", max_image_bytes=4)
     with pytest.raises(ClassifierResponseError, match="size limit"):
         small_adapter.classify(b"123456", "image/jpeg")
 
@@ -513,15 +513,51 @@ def test_http_adapter_status_codes_and_base_url_validation():
 
     for status_code, expected_exc in (
         (400, ClassifierResponseError),
+        (401, ClassifierUnavailableError),
+        (403, ClassifierUnavailableError),
         (429, ClassifierUnavailableError),
         (500, ClassifierUnavailableError),
     ):
         client = httpx.Client(
             transport=httpx.MockTransport(lambda _r, code=status_code: httpx.Response(code, content=b"err"))
         )
-        adapter = HttpWasteClassifier(base_url="https://classifier.local", client=client)
+        adapter = HttpWasteClassifier(base_url="https://classifier.local", api_token="test-token", client=client)
         with pytest.raises(expected_exc):
             adapter.classify(b"abc", "image/jpeg")
+
+
+def test_http_adapter_bearer_token_auth():
+    seen_headers: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_headers.append(dict(request.headers))
+        return httpx.Response(
+            200,
+            json={
+                "classification": "GENUINE_WASTE",
+                "confidence": 0.91,
+                "waste_type": "MIXED_WASTE",
+                "visual_evidence": "Visible waste pile.",
+                "quality_status": "CLEAR",
+                "reason": "Genuine waste.",
+                "decision": "APPROVED_FOR_BACKEND_VERIFICATION",
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+
+    # Missing token fails closed without making an HTTP request
+    no_token_adapter = HttpWasteClassifier(base_url="https://classifier.local", api_token="", client=client)
+    with pytest.raises(ClassifierUnavailableError, match="WASTE_CLASSIFIER_API_TOKEN"):
+        no_token_adapter.classify(b"abc", "image/jpeg")
+    assert seen_headers == []
+
+    # Valid token is sent in Authorization: Bearer header
+    ok_adapter = HttpWasteClassifier(base_url="https://classifier.local", api_token="shared-secret-123", client=client)
+    res = ok_adapter.classify(b"abc", "image/jpeg")
+    assert res.is_approved is True
+    assert len(seen_headers) == 1
+    assert seen_headers[0]["authorization"] == "Bearer shared-secret-123"
 
 
 def test_malformed_classifier_response_through_whatsapp_service(db, citizen, sent_messages, monkeypatch):
@@ -529,7 +565,7 @@ def test_malformed_classifier_response_through_whatsapp_service(db, citizen, sen
     client = httpx.Client(
         transport=httpx.MockTransport(lambda _r: httpx.Response(200, content=b"{invalid-json"))
     )
-    set_waste_classifier(HttpWasteClassifier(base_url="https://classifier.local", client=client))
+    set_waste_classifier(HttpWasteClassifier(base_url="https://classifier.local", api_token="test-token", client=client))
 
     res = WhatsAppService.handle_incoming_message(
         db, citizen.phone_number, "image", media_id="m-bad-json"
@@ -602,3 +638,154 @@ def test_marathi_classifier_templates_for_accepted_rejected_unavailable(
     )
     assert res_down["status"] == "classifier_unavailable"
     assert any("तात्पुरती उपलब्ध नाही" in m["text"] for m in sent_messages)
+
+
+# ---------------------------------------------------------------------------
+# Waste Image Validation Layer — 10-scenario matrix + local quality pre-check
+# ---------------------------------------------------------------------------
+
+def _make_blurry_img() -> bytes:
+    from PIL import ImageFilter
+
+    img = Image.new("RGB", (256, 256), (120, 120, 120))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([40, 40, 210, 210], fill=(140, 130, 125))
+    blurred = img.filter(ImageFilter.GaussianBlur(radius=12))
+    buf = io.BytesIO()
+    blurred.save(buf, format="JPEG", quality=85)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "case_name,waste_type,evidence",
+    [
+        ("valid_garbage", "MIXED_WASTE", "Visible household garbage bags dumped on roadside."),
+        ("overflowing_bin", "OVERFLOWING_BIN", "Municipal dustbin overflowing with waste."),
+        ("construction_debris", "CONSTRUCTION_DEBRIS", "Concrete rubble and brick debris pile."),
+    ],
+)
+def test_validation_layer_accepts_valid_waste_categories(
+    db, citizen, sent_messages, monkeypatch, case_name, waste_type, evidence
+):
+    _mock_media(monkeypatch, _make_img("A"), media_id=f"m-{case_name}")
+    clf = MockWasteClassifier(
+        result=ClassificationResult(
+            classification=ClassificationOutcome.GENUINE_WASTE,
+            confidence=0.92,
+            waste_type=waste_type,
+            visual_evidence=evidence,
+            quality_status=QualityStatus.CLEAR,
+            reason="Genuine waste detected.",
+            decision=Decision.APPROVED_FOR_BACKEND_VERIFICATION,
+        )
+    )
+    set_waste_classifier(clf)
+    res = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "image", media_id=f"m-{case_name}"
+    )
+    assert res["status"] == "awaiting_location"
+    assert len(clf.calls) == 1
+    pending = json.loads(citizen.pending_complaint_data)
+    assert pending["waste_classification"]["waste_type"] == waste_type
+    assert pending["waste_type"] == "Mixed Municipal Waste"
+
+
+@pytest.mark.parametrize(
+    "case_name,evidence",
+    [
+        ("selfie", "Human face selfie portrait without any waste."),
+        ("vehicle_no_waste", "Parked car on clean street with no garbage."),
+        ("building_no_waste", "Clean residential building facade with no waste."),
+        ("screenshot", "Mobile phone screenshot showing chat UI."),
+    ],
+)
+def test_validation_layer_rejects_unrelated_images(
+    db, citizen, sent_messages, monkeypatch, case_name, evidence
+):
+    _mock_media(monkeypatch, _make_img("A"), media_id=f"m-{case_name}")
+    clf = MockWasteClassifier(
+        result=ClassificationResult(
+            classification=ClassificationOutcome.NOT_WASTE,
+            confidence=0.94,
+            waste_type=None,
+            visual_evidence=evidence,
+            quality_status=QualityStatus.CLEAR,
+            reason="No visible waste.",
+            decision=Decision.REJECTED,
+        )
+    )
+    set_waste_classifier(clf)
+    res = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "image", media_id=f"m-{case_name}"
+    )
+    assert res["status"] == "not_waste_rejected"
+    assert db.query(Complaint).count() == 0
+    assert db.query(DriverTask).count() == 0
+    assert citizen.conversation_state == "AWAITING_PHOTO"
+    assert any("Not a Waste Photo" in m["text"] or "कचऱ्याचा फोटो नाही" in m["text"] for m in sent_messages)
+
+
+def test_validation_layer_blurry_image_short_circuits_before_external_api(
+    db, citizen, sent_messages, monkeypatch
+):
+    from server.services.waste_classifier_service import assess_image_quality
+
+    blurry = _make_blurry_img()
+    assert assess_image_quality(blurry) == QualityStatus.BLURRY
+
+    _mock_media(monkeypatch, blurry, media_id="m-blurry")
+    clf = MockWasteClassifier(result=_approved_result())
+    set_waste_classifier(clf)
+
+    res = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "image", media_id="m-blurry"
+    )
+    assert res["status"] == "poor_quality_resubmit"
+    assert res["classification"]["quality_status"] == "BLURRY"
+    # Local gate must short-circuit so no external HTTP/Gemini API call is wasted
+    assert len(clf.calls) == 0
+    assert db.query(Complaint).count() == 0
+    assert db.query(DriverTask).count() == 0
+    assert citizen.conversation_state == "AWAITING_PHOTO"
+
+
+def test_validation_layer_duplicate_and_different_valid_waste_photos(
+    db, citizen, sent_messages, monkeypatch
+):
+    img_a = _make_img("A")
+    img_b = _make_img("B")
+    clf = MockWasteClassifier(result=_approved_result())
+    set_waste_classifier(clf)
+
+    # 1. First valid waste photo -> creates canonical complaint
+    _mock_media(monkeypatch, img_a, media_id="m-valid-1")
+    r1 = WhatsAppService.handle_incoming_message(db, citizen.phone_number, "image", media_id="m-valid-1")
+    assert r1["status"] == "awaiting_location"
+    l1 = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "location", latitude=20.9042, longitude=74.7749, location_address="Station Rd"
+    )
+    assert l1["status"] == "complaint_created"
+    c1 = db.query(Complaint).filter(Complaint.tracking_number == l1["ticket"]).one()
+    assert c1.duplicate_of_complaint_id is None
+
+    # 2. Duplicate valid waste photo at same location -> linked, no extra DriverTask
+    _mock_media(monkeypatch, img_a, media_id="m-valid-dup")
+    r2 = WhatsAppService.handle_incoming_message(db, citizen.phone_number, "image", media_id="m-valid-dup")
+    assert r2["status"] == "awaiting_location"
+    l2 = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "location", latitude=20.9042, longitude=74.7749, location_address="Station Rd"
+    )
+    c2 = db.query(Complaint).filter(Complaint.tracking_number == l2["ticket"]).one()
+    assert c2.duplicate_of_complaint_id == c1.id
+    assert c2.duplicate_match_type == "exact_sha256"
+
+    # 3. Different valid waste photo at same location -> separate canonical complaint
+    _mock_media(monkeypatch, img_b, media_id="m-valid-diff")
+    r3 = WhatsAppService.handle_incoming_message(db, citizen.phone_number, "image", media_id="m-valid-diff")
+    assert r3["status"] == "awaiting_location"
+    l3 = WhatsAppService.handle_incoming_message(
+        db, citizen.phone_number, "location", latitude=20.9042, longitude=74.7749, location_address="Station Rd"
+    )
+    c3 = db.query(Complaint).filter(Complaint.tracking_number == l3["ticket"]).one()
+    assert c3.duplicate_of_complaint_id is None
+    assert c3.duplicate_match_type is None
